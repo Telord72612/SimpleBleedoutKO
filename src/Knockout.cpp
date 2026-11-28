@@ -763,6 +763,19 @@ namespace SBKO::Knockout
         // M1d: an NPC the load safety just made conscious joins it too, so neither the scan nor the adoption can knock her
         // out again before WakeUp has lifted her out of bleedout.
         std::unordered_set<RE::FormID>        g_declined;
+        // 2.2.0 (fKnockOutChanceFollowers / fKnockOutChanceProtected): a follower's / protected NPC's knock-out roll for THIS bleedout -
+        // rolled once (Detect -> WinsKoRoll), forgotten when a check sees her out of bleedout (the next drop rolls anew) and at a load.
+        // Kept apart from g_declined on purpose: a LOST roll must not stop the player's own bash / mace / Sleep knock-out (g_declined does).
+        struct KoRoll
+        {
+            bool  won    = false;
+            float roll   = 0.0f;
+            float chance = 0.0f;
+        };
+        std::unordered_map<RE::FormID, KoRoll> g_koRoll;
+        // 2.2.0 (fFollowerDeathChance): a follower's DEATH roll for this bleedout (the rolled number) - rolled once (DiesFromDeathRoll),
+        // forgotten like g_koRoll (out of bleedout / gone, a knock-out started, a load). Guarded by g_mtx.
+        std::unordered_map<RE::FormID, float> g_deathRolled;
         // M1d: knocked out at a load but NOT in memory then -> made conscious the first time she is seen loaded.
         // Saved in the co-save (record v3; U1 v4 adds the unconscious fields).
         std::unordered_map<RE::FormID, Pending> g_pendingConscious;
@@ -987,6 +1000,68 @@ namespace SBKO::Knockout
             if (IsProtectedOrEssential(a_actor))
                 return cfg.koProtected ? nullptr : "bKnockOutProtected 0 - a protected / essential NPC keeps the game's own bleedout";
             return cfg.koNormal ? nullptr : "bKnockOutNormalNPCs 0 - an ordinary NPC keeps the game's own bleedout";
+        }
+
+        // 2.2.0 [WhoGetsKnockedOut] fKnockOutChanceFollowers / fKnockOutChanceProtected: ONE knock-out roll per bleedout for a follower or a
+        // protected / essential NPC (an ordinary NPC has her own roll, U5 - the caller asks this only when that one does not apply).
+        // true = knock her out; false = she lost it this bleedout: the game's own bleedout, said once. 100 % = no roll at all (as before
+        // 2.2.0). The outcome is kept (g_koRoll), so the checks while she kneels - and a bleedout grace - never roll again.
+        // Caller holds g_mtx (g_rng, g_koRoll); reads only her flags.
+        bool WinsKoRoll(RE::Actor* a_actor, RE::FormID a_id, bool a_follower, const std::string& a_who, const char* a_via)
+        {
+            if (!a_follower && !IsProtectedOrEssential(a_actor)) return true;   // an ordinary NPC with U5 off: knocked out, as before
+            const auto& cfg    = Settings::Get();
+            const float chance = a_follower ? cfg.koChanceFollowers : cfg.koChanceProtected;
+            if (chance >= 100.0f) return true;
+            if (const auto it = g_koRoll.find(a_id); it != g_koRoll.end()) return it->second.won;
+            const float roll = std::uniform_real_distribution<float>(0.0f, 100.0f)(g_rng);
+            const bool  won  = roll < chance;
+            g_koRoll[a_id]   = KoRoll{ won, roll, chance };
+            logger::info("[KO] {} in bleedout (seen by {}) - knock-out roll {:.1f} against {} {:g} %: {}", a_who, a_via, roll,
+                         a_follower ? "fKnockOutChanceFollowers" : "fKnockOutChanceProtected", chance,
+                         won ? "KNOCKED OUT"
+                             : "NOT knocked out - she keeps the game's own bleedout this time (your own bash / mace / Sleep still knocks her "
+                               "out; she rolls again the next time she drops)");
+            return won;
+        }
+
+        // 2.2.0 [WhoGetsKnockedOut] fFollowerDeathChance: ONE death roll per drop for a FOLLOWER, BEFORE her knock-out chance (she drops ->
+        // the death roll -> still alive -> the knock-out roll). true = she dies: SBKO_Helper.KillFollower is queued as a task (no VM call
+        // under g_mtx) and she joins g_declined, so no knock-out starts on her meanwhile - a quest that keeps her alive anyway = she keeps
+        // the game's bleedout until she is up. 0 % = no roll. The number is kept in g_deathRolled (no re-roll while she kneels).
+        // Caller holds g_mtx (g_rng, g_declined, g_silentLogged); TaskRelay's lock is a leaf.
+        bool DiesFromDeathRoll(RE::FormID a_id, const std::string& a_who, const char* a_via)
+        {
+            const auto& cfg    = Settings::Get();
+            const float chance = cfg.deathChanceFollowers;
+            if (chance <= 0.0f || g_deathRolled.contains(a_id)) return false;
+            const float roll   = std::uniform_real_distribution<float>(0.0f, 100.0f)(g_rng);
+            g_deathRolled[a_id] = roll;
+            const bool dies    = roll < chance;
+            logger::info("[KO] {} in bleedout (seen by {}) - DEATH roll {:.1f} against fFollowerDeathChance {:g} %: {}", a_who, a_via, roll, chance,
+                         dies ? "she DIES of her wounds (SBKO_Helper.KillFollower, no killer)" : "she survives - on to her knock-out");
+            if (!dies) return false;
+            g_declined.insert(a_id);
+            g_silentLogged.insert(a_id);   // the line above is the reason for this bleedout
+            const bool          notify = cfg.notify;
+            const std::uint32_t gen    = g_generation.load();
+            TaskRelay::Add([a_id, notify, gen] {
+                if (gen != g_generation.load()) return;   // a load came in between: the old world's death is not ours to deal
+                if (!Helper::KillFollower(a_id, notify))
+                    logger::warn("[KO] 0x{:08X} - her death was NOT dispatched (SBKO_Helper.pex has no KillFollower - an older script next to "
+                                 "this DLL?) - she keeps the game's bleedout",
+                                 a_id);
+            });
+            return true;
+        }
+
+        // 2.2.0: she lost this bleedout's knock-out roll (WinsKoRoll) - the player's own knock-out may take her. Takes g_mtx: call with NO
+        // lock of ours held.
+        bool LostKoRoll(RE::FormID a_id)
+        {
+            std::scoped_lock lk(g_mtx);
+            const auto       it = g_koRoll.find(a_id);
+            return it != g_koRoll.end() && !it->second.won;
         }
 
         // U1: which of Smart NPC Potions' three abilities she has now (mask 1|2|4). Actor::HasSpell = RELOCATION_ID 37828 /
@@ -2611,7 +2686,11 @@ namespace SBKO::Knockout
                         logger::info("[KO] {} in bleedout again while coming to (seen by {}) - not knocked out again: {}", e.who, a_via, off);
                     return;
                 }
+                if (foll && DiesFromDeathRoll(id, who, a_via)) return;            // 2.2.0: a follower's death roll first
+                if (!normalNpc && !WinsKoRoll(a, id, foll, who, a_via)) return;   // 2.2.0: her knock-out roll for this bleedout
                 if (inGrace()) return;   // u2d: the bleedout grace first - every knock-out
+                g_koRoll.erase(id);      // 2.2.0: a won roll is used up by this knock-out
+                g_deathRolled.erase(id);
                 const std::string note = graceNote(normalNpc ? " - again, while coming to; she won her knock-out roll at the bleedout"
                                                              : " - again, while coming to");
                 e.who = std::move(who);
@@ -2635,7 +2714,11 @@ namespace SBKO::Knockout
                 return;
             }
             if (normalNpc && verdict != BleedVerdict::kKnockOut) return;   // u6b (U5): her roll said no / not yet (PickBleedout logged it)
+            if (foll && DiesFromDeathRoll(id, who, a_via)) return;            // 2.2.0: a follower's death roll first
+            if (!normalNpc && !WinsKoRoll(a, id, foll, who, a_via)) return;   // 2.2.0: her knock-out roll for this bleedout
             if (inGrace()) return;   // u2d: the bleedout grace first - every knock-out
+            g_koRoll.erase(id);      // 2.2.0: a won roll is used up by this knock-out
+            g_deathRolled.erase(id);
             const std::string note = graceNote(normalNpc ? " - she won her knock-out roll at the bleedout" : "");
             Entry e;
             e.who     = std::move(who);
@@ -3017,6 +3100,43 @@ namespace SBKO::Knockout
             if (what) logger::info("[KO] {} LetGo done - {}", who, what);
         }
 
+        // 2.2.0 [Waking] fWakeNarrationAsEvent (0-1): how THIS wake line goes to SkyrimNet - 1 = out loud (DirectNarration: nearby NPCs react),
+        // 2 = quiet (RegisterPersistentEvent: they know and remember it, no dialogue). The setting is the share of quiet lines, spread EVENLY
+        // (0.5 = every 2nd, 0.2 = 1 in 5) by an accumulator, not a dice roll: a burst of 20 wake-ups at 0.5 is exactly 10 + 10. Own lock (leaf).
+        // fWakeNarrationCooldownSeconds: -1 = SKIPPED - another wake-up line went to SkyrimNet less than that many REAL seconds ago
+        // (the caller sends nothing to SkyrimNet; the HUD line still shows). A skipped line does not count for the share nor restart the wait.
+        std::int32_t WakeNarrationMode()
+        {
+            const auto&                                  cfg   = Settings::Get();
+            const float                                  share = cfg.wakeNarrationEvent;
+            static std::mutex                            s_mtx;
+            static float                                 s_acc  = 0.0f;
+            static bool                                  s_sent = false;
+            static std::chrono::steady_clock::time_point s_last{};
+            std::scoped_lock                             lk(s_mtx);
+            const auto                                   now = std::chrono::steady_clock::now();
+            if (cfg.wakeNarrationCooldown > 0.0f && s_sent &&
+                std::chrono::duration<float>(now - s_last).count() < cfg.wakeNarrationCooldown)
+                return -1;
+            std::int32_t mode = 1;
+            if (share >= 1.0f)
+                mode = 2;
+            else if (share > 0.0f) {
+                s_acc += share;
+                if (s_acc >= 1.0f - 1e-4f) {   // the tolerance absorbs float sums (5 x 0.2 = 0.99999...)
+                    s_acc -= 1.0f;
+                    mode = 2;
+                }
+            }
+            s_sent = true;
+            s_last = now;
+            return mode;
+        }
+        const char* NarrateModeName(std::int32_t a_mode)
+        {
+            return a_mode == 2 ? "quiet event" : a_mode == 1 ? "out loud" : a_mode < 0 ? "SKIPPED (fWakeNarrationCooldownSeconds)" : "none";
+        }
+
         void OnWakeDone(RE::FormID a_id, std::uint64_t a_serial, std::int32_t a_narrate)
         {
             std::string who;
@@ -3043,10 +3163,10 @@ namespace SBKO::Knockout
             }
             const bool notify = Settings::Get().notify;
             if (a_narrate > 0) {   // M1c: a timer wake - narrated after the wake, so she is already up when it is told
-                const bool narrate = Helper::SkyrimNetPresent();
-                const bool sent    = Helper::NarrateWake(a_id, a_narrate, notify, narrate);
-                logger::info("[KO] {} NarrateWake(hours {}, notify {}, narrate {}) {}", who, a_narrate, notify ? 1 : 0,
-                             narrate ? 1 : 0, sent ? "dispatched" : "NOT dispatched");
+                const std::int32_t mode = Helper::SkyrimNetPresent() ? WakeNarrationMode() : 0;   // 2.2.0: out loud or quiet
+                const bool         sent = Helper::NarrateWake(a_id, a_narrate, notify, mode < 0 ? 0 : mode);
+                logger::info("[KO] {} NarrateWake(hours {}, notify {}, narrate {} = {}) {}", who, a_narrate, notify ? 1 : 0, mode,
+                             NarrateModeName(mode), sent ? "dispatched" : "NOT dispatched");
             } else if (a_narrate == kNarrateHeal && wokeByPlayer && Settings::Get().wokenNarration) {
                 // u7a (M2): the player woke this Sleep-spell sleeper with Diary of Mine's Wake - "<player> has just woken <NPC> from a deep
                 // sleep." (she answers the player), instead of "<NPC> wakes up from a deep sleep."
@@ -3055,9 +3175,9 @@ namespace SBKO::Knockout
                 logger::info("[KO] {} NarrateWoken(kind {} = a Sleep-spell sleeper woken by the player, notify {}, narrate {}) {}", who, kWokenSpell,
                              notify ? 1 : 0, narrate ? 1 : 0, sent ? "dispatched" : "NOT dispatched");
             } else if (a_narrate == kNarrateHeal) {
-                const bool narrate = Helper::SkyrimNetPresent();
-                const bool sent    = Helper::NarrateHealWake(a_id, notify, narrate);
-                logger::info("[KO] {} NarrateHealWake(notify {}, narrate {}) {}", who, notify ? 1 : 0, narrate ? 1 : 0,
+                const std::int32_t mode = Helper::SkyrimNetPresent() ? WakeNarrationMode() : 0;   // 2.2.0: out loud or quiet
+                const bool         sent = Helper::NarrateHealWake(a_id, notify, mode < 0 ? 0 : mode);
+                logger::info("[KO] {} NarrateHealWake(notify {}, narrate {} = {}) {}", who, notify ? 1 : 0, mode, NarrateModeName(mode),
                              sent ? "dispatched" : "NOT dispatched");
             }
         }
@@ -3504,6 +3624,7 @@ namespace SBKO::Knockout
             // damage). KnockOutU then takes the psc's bleedout order (unconscious first). Essential / protected: unchanged (R6).
             const bool  bleeding = IsBleedingOut(a);
             const bool  u5Normal = g_u5On.load(std::memory_order_relaxed) && !IsProtectedOrEssential(a);
+            const bool  lostRoll = bleeding && !u5Normal && LostKoRoll(a->GetFormID());   // 2.2.0: she lost this bleedout's knock-out roll
             std::string helmetWhat, helmetNot;   // u6f: rule A - the helmet, and the head-ish pieces that did not count (the log)
             const bool  helmet = WornHelmet(a, helmetWhat, helmetNot);
             // R4 low Health. u6 fix 1 (F2): + kLowHealthTolerance (a float measurement tolerance, not a gameplay limit) - Injury
@@ -3549,7 +3670,7 @@ namespace SBKO::Knockout
                 why = cr;
             else if (sbko::IsDeadNow(a))
                 why = "dead";
-            else if (bleeding && !u5Normal && !WhoSwitchedOff(a, foll))   // 2.1.0: a switched-off group kneels in the game's
+            else if (bleeding && !u5Normal && !lostRoll && !WhoSwitchedOff(a, foll))   // 2.1.0 / 2.2.0: a switched-off group (or a lost roll) kneels in the game's
                 why = "bleeding out - SBKO's bleedout knock-out owns that"; //   bleedout - your own knock-out still takes her
             else if (cur <= 0.0f)
                 why = "her Health is at or below 0 - the bleedout / death path owns her";
@@ -3707,6 +3828,7 @@ namespace SBKO::Knockout
             // KnockOutU then takes the psc's bleedout order (unconscious first). Essential / protected in bleedout: SBKO's bleedout path.
             const bool bleeding = IsBleedingOut(a);
             const bool u5Normal = g_u5On.load(std::memory_order_relaxed) && !IsProtectedOrEssential(a);
+            const bool lostRoll = bleeding && !u5Normal && LostKoRoll(a->GetFormID());   // 2.2.0: she lost this bleedout's knock-out roll
 
             std::string why;   // empty = she qualifies (so far)
             if (!IsNPC(a))
@@ -3719,7 +3841,7 @@ namespace SBKO::Knockout
                 why = cr;
             else if (sbko::IsDeadNow(a))
                 why = "dead";
-            else if (bleeding && !u5Normal && !WhoSwitchedOff(a, foll))   // 2.1.0: a switched-off group kneels in the game's
+            else if (bleeding && !u5Normal && !lostRoll && !WhoSwitchedOff(a, foll))   // 2.1.0 / 2.2.0: a switched-off group (or a lost roll) kneels in the game's
                 why = "bleeding out - SBKO's bleedout knock-out owns that"; //   bleedout - your own knock-out still takes her
             else if (cur <= 0.0f)
                 why = "her Health is at or below 0 - the bleedout / death path owns her";
@@ -5674,6 +5796,22 @@ namespace SBKO::Knockout
                     else
                         ++it;
                 }
+                // 2.2.0: a knock-out roll is forgotten once she is seen out of bleedout (or gone) - her next drop rolls anew
+                for (auto it = g_koRoll.begin(); it != g_koRoll.end();) {
+                    auto* a = RE::TESForm::LookupByID<RE::Actor>(it->first);
+                    if (!a || (a->Get3D() && !IsBleedingOut(a)))
+                        it = g_koRoll.erase(it);
+                    else
+                        ++it;
+                }
+                // 2.2.0: the same for a death roll
+                for (auto it = g_deathRolled.begin(); it != g_deathRolled.end();) {
+                    auto* a = RE::TESForm::LookupByID<RE::Actor>(it->first);
+                    if (!a || (a->Get3D() && !IsBleedingOut(a)))
+                        it = g_deathRolled.erase(it);
+                    else
+                        ++it;
+                }
                 // u6b (U5): a normal NPC seen up again - her bleedout decision is forgotten (the next bleedout is decided anew)
                 if (g_u5On.load(std::memory_order_relaxed)) ForgetStandingU5();
 
@@ -7164,6 +7302,8 @@ namespace SBKO::Knockout
         std::scoped_lock lk(g_mtx);
         g_hasLastTick = false;
         g_woken.clear();   // u7a (M2)
+        g_koRoll.clear();  // 2.2.0: knock-out rolls belong to the old world
+        g_deathRolled.clear();
     }
 
     void OnGameReady(bool a_postLoad)
@@ -7418,7 +7558,7 @@ namespace SBKO::Knockout
     std::string ConsoleHelp()
     {
         static constexpr const char* kLines[] = {
-            "SimpleBleedoutKO 2.1.0 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
+            "SimpleBleedoutKO 2.2.0 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
             "console; the detail is in this log):",
             "  sbko status            - everything SBKO knows about her (reads only - changes nothing)",
             "  sbkos                  - the same as 'sbko status' with no word to type (the fallback if 'sbko <word>' is not understood)",
@@ -8649,6 +8789,8 @@ namespace SBKO::Knockout
             g_chokeLooseCount.store(0);
             g_lootPending.store(0);   // 2.1.0 looting: a menu of the old world is not ours to close
             g_lootOpen.store(0);
+            g_koRoll.clear();         // 2.2.0: knock-out rolls belong to the old world
+            g_deathRolled.clear();
             g_loadSafety  = false;
             g_adoptAll    = false;
             g_hasLastTick = false;

@@ -1,5 +1,28 @@
 # SimpleBleedoutKO - changelog
 
+## 2.2.0
+
+**A knock-out chance for followers and protected NPCs**
+- New in `SBKO_Setting.ini` `[WhoGetsKnockedOut]`: `fKnockOutChanceFollowers` and `fKnockOutChanceProtected` (percent, default 100 =
+  always knocked out, as before). Each time a follower / protected NPC drops, ONE roll decides: a win = knocked out as before; a loss =
+  the game's own kneeling bleedout this time (she gets up by herself). The roll is kept until she is back up, so it never repeats while
+  she kneels; her next drop rolls again. Your own bash, mace or Sleep spell still knocks out a follower who lost the roll.
+- With Follower Death and Injury Chance, a follower who loses the roll gets its normal bleedout turn.
+
+**A built-in follower death chance (off by default)**
+- `fFollowerDeathChance` (percent, default 0): each time a follower drops, ONE death roll comes first; if she survives, the knock-out
+  chance decides. A death has no killer (no crime); a follower a quest keeps alive survives and kneels, her flags as they were. Your own
+  bash, mace or Sleep spell never rolls it. No other mod needed.
+
+**Quieter SkyrimNet wake-ups for big parties**
+- `fWakeNarrationAsEvent` (0 to 1, default 0): the share of wake-up lines told QUIETLY (the NPCs know and remember it, no dialogue),
+  spread evenly: 0.5 = every 2nd, 0.2 = 1 in 5, 1 = all.
+- `fWakeNarrationCooldownSeconds` (default 0): after one wake-up line, the next ones are not told until this many seconds have passed
+  (the on-screen message still shows).
+
+**A simpler settings file**
+- `SBKO_Setting.ini` rewritten in plain words: one short line per option. Same option names and defaults as 2.1.0.
+
 ## 2.1.0
 
 **An easy settings file**

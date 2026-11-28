@@ -17,6 +17,19 @@ namespace SBKO::Settings
         bool  koFollowers        = true;    // bKnockOutFollowers  - followers (player teammates / CurrentFollowerFaction)
         bool  koProtected        = true;    // bKnockOutProtected  - other protected / essential NPCs
         bool  koNormal           = true;    // bKnockOutNormalNPCs - ordinary NPCs (the knock-out roll); 0 = also bChanceKO 0
+        float koChanceFollowers  = 100.0f;  // fKnockOutChanceFollowers - 2.2.0: the PERCENT chance a follower who drops is knocked out: ONE
+                                            //   roll per bleedout; a lost roll = the game's own bleedout this time (the player's own bash /
+                                            //   mace / Sleep still knocks her out). 100 = always, no roll (as before 2.2.0)
+        float koChanceProtected  = 100.0f;  // fKnockOutChanceProtected - 2.2.0: the same for other protected / essential NPCs
+        float wakeNarrationEvent = 0.0f;    // fWakeNarrationAsEvent - 2.2.0: the SHARE (0-1) of SkyrimNet wake-up lines (healed / timer wake)
+                                            //   sent as a quiet event instead of out loud: 0 = all out loud (as before), 1 = all quiet, 0.5 =
+                                            //   every 2nd, 0.2 = 1 in 5 (spread evenly - Knockout.cpp WakeNarrationMode)
+        float wakeNarrationCooldown = 0.0f; // fWakeNarrationCooldownSeconds - 2.2.0: REAL seconds after one SkyrimNet wake-up line
+                                            //   (out loud or quiet) during which no other wake-up line is sent (the HUD line still shows).
+                                            //   0 = no cooldown
+        float deathChanceFollowers = 0.0f;  // fFollowerDeathChance - 2.2.0: the PERCENT chance a FOLLOWER who drops dies of her wounds: ONE
+                                            //   roll per drop, BEFORE the knock-out chance (SBKO_Helper.KillFollower, no killer). The player's
+                                            //   own bash / mace / Sleep knock-outs never roll it. 0 = never (no roll)
         bool  lootKnockedOut     = true;    // bLootKnockedOut     - 2.1.0: the player activating, WHILE SNEAKING, an NPC SBKO holds knocked
                                             //   out opens her inventory - free looting, never a crime (OpenInventory(true)); other mods'
                                             //   interaction menus first; the menu closes if she wakes / dies. A standing click is unchanged

@@ -91,6 +91,30 @@ namespace SBKO::Settings
                     if (is("bKnockOutFollowers"))        v.koFollowers        = ParseBool(val);
                     else if (is("bKnockOutProtected"))   v.koProtected        = ParseBool(val);
                     else if (is("bKnockOutNormalNPCs"))  v.koNormal           = ParseBool(val);
+                    else if (is("fWakeNarrationCooldownSeconds"))   // 2.2.0: real seconds, 0 = none
+                        v.wakeNarrationCooldown = AtLeast("fWakeNarrationCooldownSeconds", std::stof(val), 0.0f);
+                    else if (is("fWakeNarrationAsEvent")) {   // 2.2.0: a SHARE, 0 to 1
+                        const float s = std::stof(val);
+                        if (s < 0.0f || s > 1.0f) {
+                            logger::warn("[ini] [{}] fWakeNarrationAsEvent = {} is not between 0 and 1 (0 = out loud, 1 = quiet, 0.2 = 1 in 5) - kept "
+                                         "the earlier value", section, val);
+                            return Applied::kRejected;
+                        }
+                        v.wakeNarrationEvent = s;
+                    }
+                    else if (is("fKnockOutChanceFollowers") || is("fKnockOutChanceProtected") || is("fFollowerDeathChance")) {   // 2.2.0: a PERCENT, 0-100
+                        const float p = std::stof(val);
+                        if (p < 0.0f || p > 100.0f) {
+                            logger::warn("[ini] [{}] {} = {} is not a percent from 0 to 100 - kept the earlier value", section, key, val);
+                            return Applied::kRejected;
+                        }
+                        if (p > 0.0f && p < 1.0f)
+                            logger::warn("[ini] [{}] {} = {} looks like a fraction - this key is a PERCENT (50 = 50 %); it is taken as {} %",
+                                         section, key, val, val);
+                        (is("fKnockOutChanceFollowers")   ? v.koChanceFollowers
+                         : is("fKnockOutChanceProtected") ? v.koChanceProtected
+                                                          : v.deathChanceFollowers) = p;
+                    }
                     else if (is("bLootKnockedOut"))      v.lootKnockedOut     = ParseBool(val);
                     else if (is("fWakeHealthFraction"))   v.wakeHealthFraction = AtLeast("fWakeHealthFraction", std::stof(val), 0.0f);
                     else if (is("iGraceChecks"))     v.graceChecks        = AtLeast("iGraceChecks", std::stoi(val), 0);
@@ -426,6 +450,22 @@ namespace SBKO::Settings
                      "bKnockOutNormalNPCs = {} ({}) - a group switched off keeps the game's own bleedout",
                      v.koFollowers ? 1 : 0, from("bKnockOutFollowers"), v.koProtected ? 1 : 0, from("bKnockOutProtected"),
                      v.koNormal ? 1 : 0, from("bKnockOutNormalNPCs"));
+        logger::info("[ini] in effect: [WhoGetsKnockedOut] fKnockOutChanceFollowers = {:g} % ({}) | fKnockOutChanceProtected = {:g} % ({}) - "
+                     "ONE roll each time she drops; a lost roll = the game's own bleedout this time; 100 = always (no roll)",
+                     v.koChanceFollowers, from("fKnockOutChanceFollowers"), v.koChanceProtected, from("fKnockOutChanceProtected"));
+        logger::info("[ini] in effect: [Waking] fWakeNarrationAsEvent = {:g} ({}) - {}", v.wakeNarrationEvent, from("fWakeNarrationAsEvent"),
+                     v.wakeNarrationEvent <= 0.0f   ? "every SkyrimNet wake-up line out loud (DirectNarration - nearby NPCs react)"
+                     : v.wakeNarrationEvent >= 1.0f ? "every SkyrimNet wake-up line quiet (RegisterPersistentEvent - known, no dialogue)"
+                                                    : "a share of the SkyrimNet wake-up lines quiet, spread evenly (the rest out loud)");
+        logger::info("[ini] in effect: [Waking] fWakeNarrationCooldownSeconds = {:g} ({}) - {}", v.wakeNarrationCooldown,
+                     from("fWakeNarrationCooldownSeconds"),
+                     v.wakeNarrationCooldown > 0.0f ? "after one SkyrimNet wake-up line, the next ones are NOT sent until this many real seconds "
+                                                      "have passed (the on-screen line still shows)"
+                                                    : "no cooldown (every SkyrimNet wake-up line is sent)");
+        logger::info("[ini] in effect: [WhoGetsKnockedOut] fFollowerDeathChance = {:g} % ({}){}", v.deathChanceFollowers, from("fFollowerDeathChance"),
+                     v.deathChanceFollowers > 0.0f
+                         ? " - ONE death roll each time a follower drops, before the knock-out chance; a death = SBKO_Helper.KillFollower"
+                         : " - off (no follower ever dies of a drop through SBKO)");
         logger::info("[ini] in effect: [Extras] bLootKnockedOut = {} ({}){}", v.lootKnockedOut ? 1 : 0, from("bLootKnockedOut"),
                      v.lootKnockedOut ? " - activating a knocked-out NPC WHILE SNEAKING opens her inventory (free looting, never a crime)" : "");
         logger::info("[ini] in effect: [Knockout] fWakeHealthFraction = {} ({})", v.wakeHealthFraction, from("fWakeHealthFraction"));

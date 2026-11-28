@@ -1,5 +1,5 @@
 Scriptname SBKO_Helper Hidden
-{SimpleBleedoutKO 2.1.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
+{SimpleBleedoutKO 2.2.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
  The DLL watches bleedout and hits, keeps the timers and the state, and calls these globals with an Int FormID.
  No Utility.Wait anywhere: a wait inside the knock-out would let other scripts interleave with it.
  State = the RANK of SBKO_StateFaction (0x803): 10 knocked out, then 3 -> 2 -> 1 -> 0 while she comes to. Always a rank change,
@@ -327,8 +327,8 @@ Float Function ReAdopt(Int aiFormId, Int aiShove, Float afCarried, Int aiNoFdcRo
 	Return fSaved
 EndFunction
 
-; The line for a HEAL wake (the timer wake uses NarrateWake). One HUD line; SkyrimNet's DirectNarration with HER as the one who
-; reacts, only when the DLL saw SkyrimNetApi. No pronouns in the strings.
+; The line for a HEAL wake (the timer wake uses NarrateWake). One HUD line; the SkyrimNet line with HER as its subject - aiNarrate
+; 1 out loud (DirectNarration), 2 quiet (RegisterPersistentEvent, 2.2.0), 0 none - only when the DLL saw SkyrimNetApi. No pronouns.
 ; A Sleep-spell episode (SBKO_SleepFaction rank 1 / 2, still set at the wake) "wakes up"; a choke "comes round"; every other
 ; knock-out "regains consciousness".
 Function NarrateHealWake(Int aiFormId, Int aiNotify, Int aiNarrate) Global
@@ -353,12 +353,19 @@ Function NarrateHealWake(Int aiFormId, Int aiNotify, Int aiNarrate) Global
 	EndIf
 	If aiNarrate != 0
 		Actor akNobody = None                                 ; explicit "addresses everyone nearby" (never a default argument)
+		String sLine
 		If bSleep
-			SkyrimNetApi.DirectNarration(sName + " wakes up from a deep sleep.", akNpc, akNobody)
+			sLine = sName + " wakes up from a deep sleep."
 		ElseIf bChoked
-			SkyrimNetApi.DirectNarration(sName + " comes round, coughing and confused, after being choked unconscious.", akNpc, akNobody)
+			sLine = sName + " comes round, coughing and confused, after being choked unconscious."
 		Else
-			SkyrimNetApi.DirectNarration(sName + " regains consciousness after being healed, confused and unwell.", akNpc, akNobody)
+			sLine = sName + " regains consciousness after being healed, confused and unwell."
+		EndIf
+		; 2.2.0 (fWakeNarrationAsEvent): 2 = quiet (known and remembered, no dialogue reaction), else out loud
+		If aiNarrate == 2
+			SkyrimNetApi.RegisterPersistentEvent(sLine, akNpc, akNobody)
+		Else
+			SkyrimNetApi.DirectNarration(sLine, akNpc, akNobody)
 		EndIf
 	EndIf
 EndFunction
@@ -419,6 +426,49 @@ Function LootInventory(Int aiFormId) Global
 		Return
 	EndIf
 	akNpc.OpenInventory(True)
+EndFunction
+
+; 2.2.0 (fFollowerDeathChance): the DLL's death roll says this follower dies of her wounds. The game keeps an essential / protected /
+; invulnerable NPC alive, so those three flags of her base record go off first, then Kill with NO killer (no crime, no kill credit for
+; anyone). If she is STILL alive a second later (a quest of another mod keeps her alive through its own alias), the three flags are put
+; back exactly as they were and she keeps the game's bleedout. aiNotify 1 = the on-screen line (the ini's bNotify).
+Function KillFollower(Int aiFormId, Int aiNotify) Global
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return
+	EndIf
+	If akNpc.IsDead()
+		Return
+	EndIf
+	ActorBase kBase = akNpc.GetActorBase()
+	If kBase == None
+		Return
+	EndIf
+	Bool bWasEssential = kBase.IsEssential()
+	Bool bWasProtected = kBase.IsProtected()
+	Bool bWasInvulnerable = kBase.IsInvulnerable()
+	kBase.SetEssential(False)
+	kBase.SetProtected(False)
+	kBase.SetInvulnerable(False)
+	akNpc.Kill(None)
+	Utility.Wait(1.0)
+	If akNpc.IsDead()
+		Debug.Trace("[SBKO] " + akNpc.GetDisplayName() + " died of her wounds (fFollowerDeathChance)")
+		If aiNotify == 1
+			Debug.Notification(akNpc.GetDisplayName() + " did not survive the wounds.")
+		EndIf
+		Return
+	EndIf
+	; still alive: something else keeps her alive - her flags back as they were (SetEssential / SetProtected each clear the other)
+	If bWasInvulnerable
+		kBase.SetInvulnerable(True)
+	EndIf
+	If bWasEssential
+		kBase.SetEssential(True)
+	ElseIf bWasProtected
+		kBase.SetProtected(True)
+	EndIf
+	Debug.Trace("[SBKO] " + akNpc.GetDisplayName() + " could not die (a quest keeps her alive) - her essential / protected flags are back")
 EndFunction
 
 ; SBKO's mark ends without a wake - at a DEATH while held (rank 0), or a STALE mark (rank 10 on a conscious NPC SBKO has no record
@@ -538,8 +588,9 @@ Function SetSleepMark(Int aiFormId, Int aiMark, Int aiNotify) Global
 EndFunction
 
 ; The line for a TIMER wake (a heal wake uses NarrateHealWake).
-; aiNotify = the one-line HUD; aiNarrate = SkyrimNet's DirectNarration with HER as the one who reacts - the DLL passes 1 only when
-; the VM knows the script SkyrimNetApi, so this line never runs without SkyrimNet. No pronouns in the strings.
+; aiNotify = the one-line HUD; aiNarrate = the SkyrimNet line with HER as its subject: 1 out loud (DirectNarration), 2 quiet
+; (RegisterPersistentEvent, 2.2.0 fWakeNarrationAsEvent), 0 none - the DLL passes 1 / 2 only when the VM knows the script SkyrimNetApi,
+; so this line never runs without SkyrimNet. No pronouns in the strings.
 Function NarrateWake(Int aiFormId, Int aiHours, Int aiNotify, Int aiNarrate) Global
 	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
 	If akNpc == None
@@ -566,12 +617,19 @@ Function NarrateWake(Int aiFormId, Int aiHours, Int aiNotify, Int aiNarrate) Glo
 	EndIf
 	If aiNarrate != 0
 		Actor akNobody = None                                 ; explicit "addresses everyone nearby" (never a default argument)
+		String sLine
 		If bSleep
-			SkyrimNetApi.DirectNarration(sName + " wakes up after sleeping for " + sHours + ".", akNpc, akNobody)
+			sLine = sName + " wakes up after sleeping for " + sHours + "."
 		ElseIf bChoked
-			SkyrimNetApi.DirectNarration(sName + " comes round after being choked unconscious for " + sHours + ", coughing and confused.", akNpc, akNobody)
+			sLine = sName + " comes round after being choked unconscious for " + sHours + ", coughing and confused."
 		Else
-			SkyrimNetApi.DirectNarration(sName + " regains consciousness after being passed out for " + sHours + ", confused and unwell.", akNpc, akNobody)
+			sLine = sName + " regains consciousness after being passed out for " + sHours + ", confused and unwell."
+		EndIf
+		; 2.2.0 (fWakeNarrationAsEvent): 2 = quiet (known and remembered, no dialogue reaction), else out loud
+		If aiNarrate == 2
+			SkyrimNetApi.RegisterPersistentEvent(sLine, akNpc, akNobody)
+		Else
+			SkyrimNetApi.DirectNarration(sLine, akNpc, akNobody)
 		EndIf
 	EndIf
 EndFunction

@@ -112,12 +112,11 @@ namespace SBKO::Helper
                                            FloatOf(std::move(a_reply)));
     }
 
-    bool NarrateWake(RE::FormID a_id, std::int32_t a_hours, bool a_notify, bool a_narrate)
+    bool NarrateWake(RE::FormID a_id, std::int32_t a_hours, bool a_notify, std::int32_t a_narrate)
     {
         return VmCall::StaticIfPresent(kScript, "NarrateWake",
                                        RE::MakeFunctionArguments(AsInt(a_id), static_cast<std::int32_t>(a_hours),
-                                                                 static_cast<std::int32_t>(a_notify ? 1 : 0),
-                                                                 static_cast<std::int32_t>(a_narrate ? 1 : 0)),
+                                                                 static_cast<std::int32_t>(a_notify ? 1 : 0), static_cast<std::int32_t>(a_narrate)),
                                        kWhat);
     }
 
@@ -221,11 +220,10 @@ namespace SBKO::Helper
                                            kWhat, FloatOf(std::move(a_reply)));
     }
 
-    bool NarrateHealWake(RE::FormID a_id, bool a_notify, bool a_narrate)
+    bool NarrateHealWake(RE::FormID a_id, bool a_notify, std::int32_t a_narrate)
     {
         return VmCall::StaticIfPresent(kScript, "NarrateHealWake",
-                                       RE::MakeFunctionArguments(AsInt(a_id), static_cast<std::int32_t>(a_notify ? 1 : 0),
-                                                                 static_cast<std::int32_t>(a_narrate ? 1 : 0)),
+                                       RE::MakeFunctionArguments(AsInt(a_id), static_cast<std::int32_t>(a_notify ? 1 : 0), static_cast<std::int32_t>(a_narrate)),
                                        kWhat);
     }
 
@@ -238,6 +236,12 @@ namespace SBKO::Helper
     bool LootInventory(RE::FormID a_id)
     {
         return VmCall::StaticIfPresent(kScript, "LootInventory", RE::MakeFunctionArguments(AsInt(a_id)), kWhat);
+    }
+
+    bool KillFollower(RE::FormID a_id, bool a_notify)
+    {
+        return VmCall::StaticIfPresent(kScript, "KillFollower",
+                                       RE::MakeFunctionArguments(AsInt(a_id), static_cast<std::int32_t>(a_notify ? 1 : 0)), kWhat);
     }
 
     // ---- u7a ------------------------------------------------------------------------------------------------------------------

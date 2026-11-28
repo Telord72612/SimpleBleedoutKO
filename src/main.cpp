@@ -209,12 +209,23 @@
 //   bKnockOutProtected / bKnockOutNormalNPCs - which group SBKO knocks out at bleedout (a NEW knock-out only; off = the game's own
 //   bleedout; bKnockOutNormalNPCs 0 also turns the knock-out roll off); (3) RefillGuard on Skyrim SE / AE too (the combat-end and
 //   wake full heals - RefillGuard.cpp).
+// 2.2.0: [WhoGetsKnockedOut] fKnockOutChanceFollowers / fKnockOutChanceProtected (percent, default 100 = always, no roll) - ONE knock-out
+//   roll each time a follower / protected NPC drops (Knockout.cpp WinsKoRoll, kept in g_koRoll until she is seen out of bleedout); a lost
+//   roll = the game's own bleedout this time, and the player's own bash / mace / Sleep still knocks her out (LostKoRoll).
+//   + fFollowerDeathChance (percent, default 0 = off): ONE death roll each time a FOLLOWER drops, BEFORE her knock-out chance
+//   (DiesFromDeathRoll); a death = SBKO_Helper.KillFollower (base essential / protected / invulnerable off, Kill with no killer; a
+//   quest that keeps her alive = the flags put back). No dependency on Follower Death and Injury Chance.
+//   + fWakeNarrationAsEvent (0-1, default 0): the share of SkyrimNet wake-up lines (healed / timer wake) sent QUIET
+//   (RegisterPersistentEvent: known, no dialogue) instead of out loud (DirectNarration), spread evenly (Knockout.cpp
+//   WakeNarrationMode) - a healer waking 12 followers no longer floods SkyrimNet. NarrateWake / NarrateHealWake: aiNarrate 0 / 1 / 2.
+//   + fWakeNarrationCooldownSeconds (real seconds, default 0 = none): after one SkyrimNet wake-up line, the next ones are not sent
+//   until the cooldown has passed (WakeNarrationMode -> -1 = skipped; the HUD line still shows).
 // NOTE: the v10 mod's Papyrus user log is `Logs/Script/User/SimpleBleedoutKO.N.log` - a different folder from this
 // DLL's `SKSE/SimpleBleedoutKO.log`, no clash.
 
 namespace
 {
-    constexpr REL::Version kVersion{ 2, 1, 0 };
+    constexpr REL::Version kVersion{ 2, 2, 0 };
 
     // "SE 1.5.97.0" / "AE 1.6.1170.0" / "VR 1.4.15.0" - the runtime this DLL was loaded into (REL::Module).
     std::string RuntimeName()
@@ -225,8 +236,8 @@ namespace
 
     std::string Banner()
     {
-        return std::format("SimpleBleedoutKO 2.1.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
-                           "heal / timer wake, combat-end heal guard, bash / mace knock-out, knock-out roll for ordinary NPCs, the Sleep "
+        return std::format("SimpleBleedoutKO 2.2.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
+                           "heal / timer wake, combat-end heal guard, bash / mace knock-out, knock-out roll for ordinary NPCs + chance for followers / protected, the Sleep "
                            "spell, woken-to-talk narration, Injury Engine skin marks, SBKO_API; console 'sbko help' / 'sbkos' / 'sbkou' / 'sbkot'",
                            RuntimeName());
     }
@@ -336,7 +347,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
     logger::info("==================================================");
     logger::info("{}", Banner());
-    logger::info("runtime {} {} - build 2.1.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
+    logger::info("runtime {} {} - build 2.2.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
                  REL::Module::get().version().string());
     if (!kept.empty()) logger::info("{}", kept);
     logger::info("==================================================");

@@ -1,4 +1,4 @@
-# SimpleBleedoutKO 2.1.0
+# SimpleBleedoutKO 2.2.0
 
 **Knock-outs instead of endless bleedout.** When a follower, a quest NPC or any other protected / essential character drops, they are
 **knocked out cold** - ragdolled, unconscious, not regenerating - and they stay down until **you heal them** or a few game hours pass.
@@ -9,6 +9,8 @@ round dazed and confused.
 One SKSE plugin for **Skyrim SE, AE and VR**. **Tested in Skyrim VR 1.4.15.** On SE / AE it is checked against the game files
 (SE 1.5.97, AE 1.6.1170 and 1.7.104) but **not yet run in game** - please report how it goes and attach `SimpleBleedoutKO.log`.
 
+**New in 2.2.0:** a knock-out *chance* for followers and protected NPCs, a built-in follower *death* chance (no other mod needed),
+quieter SkyrimNet wake-ups for big parties, and a much simpler `SBKO_Setting.ini`.
 **New in 2.1.0:** an easy settings file (`SBKO_Setting.ini`), switches for who gets knocked out, looting a knocked-out NPC while
 sneaking, and followers stay hurt after a fight on SE / AE too. Details in `CHANGELOG.md`.
 
@@ -23,6 +25,13 @@ sneaking, and followers stay hurt after a fight on SE / AE too. Details in `CHAN
 - You (the player) are never knocked out.
 - **You choose who:** followers, other protected / essential NPCs and ordinary NPCs each have an on / off switch (`[WhoGetsKnockedOut]`
   in `SBKO_Setting.ini`). A group switched off gets the game's own kneeling bleedout again.
+- **Or a chance (2.2.0):** `fKnockOutChanceFollowers` and `fKnockOutChanceProtected` (percent, default 100 = always). Each time she drops,
+  ONE roll decides: a win = knocked out as above; a loss = the game's own kneeling bleedout this time, and she gets up by herself (with a
+  slow regeneration that can take a while). Your own bash, mace or Sleep spell still knocks her out. Her next drop rolls again.
+- **Followers can die (2.2.0, off by default):** `fFollowerDeathChance` (percent). Each time a follower drops, ONE death roll comes FIRST;
+  if she survives, the knock-out chance above decides as usual. A death is final ("<name> did not survive the wounds."); she dies with no
+  killer, so there is no crime. A follower that a quest keeps alive simply survives and kneels. Your own bash, mace or Sleep spell never
+  rolls it. No Follower Death and Injury Chance needed.
 
 ### They wake when you heal them - or after a few hours
 - **Any real heal wakes them** straight away: a healing spell, a staff, a scroll, a potion they receive - from you or anyone else. They get
@@ -85,6 +94,9 @@ A SkyrimNet prompt pack (`telord.simplebleedoutko`) tells the AI:
   unseen, or a choke);
 - when **you wake someone sleeping in a bed** (or with Diary of Mine's Wake), they react to being woken;
 - a timer wake is narrated: *"<Name> regains consciousness after being passed out for N hours, confused and unwell."*
+- **Many followers waking at once (2.2.0)?** `fWakeNarrationAsEvent` (0 to 1) sends a share of the wake-up lines *quietly*: the NPCs know
+  and remember it but don't talk about it (0.5 = every 2nd, 0.2 = 1 in 5, 1 = all quiet). `fWakeNarrationCooldownSeconds` waits that
+  many seconds after one wake-up line before the next one is told (60 = 1 minute). Both 0 = as before.
 
 ### Plays well with
 - **Diary of Mine** - Bag, Abduct and Tie-up take a knocked-out NPC from this mod; its "Wake" on an injured NPC says they are too injured;
@@ -143,10 +155,14 @@ the file each value came from and warns when the two files disagree.
 - The log: `Documents/My Games/<game>/SKSE/SimpleBleedoutKO.log` - attach it to any bug report.
 
 ## Compatibility
+- **A follower death chance is built in since 2.2.0** (`fFollowerDeathChance`, see above) - you don't need another mod for it. If you use
+  both, a follower can face two death rolls.
 - **Follower Death and Injury Chance:** this mod knocks a downed follower out at once (`fBleedoutGraceSeconds=0` in
   `SimpleBleedoutKO.ini`), which may come before Follower Death and Injury Chance makes its death roll. If you use it, try
   `fBleedoutGraceSeconds=1.5` so its roll happens first (**not verified** - please report). The `[FDC]` section of `SimpleBleedoutKO.ini`
-  needs a separate patch that is **not** part of this mod; without it that section does nothing.
+  needs a separate patch that is **not** part of this mod; without it that section does nothing. 2.2.0: a follower who LOSES this mod's
+  knock-out roll (`fKnockOutChanceFollowers` below 100) gets the game's plain bleedout, so Follower Death and Injury Chance gets its
+  normal turn on her.
 - **Other bleedout / knock-out managers** (bleedout revamps, a follower framework's bleedout recovery, NPC-revive mods): only one mod should
   own the knock-out. Turn their bleedout handling off.
 - **Overlay mods** (SlaveTats, other RaceMenu overlay users): the marks only use the slots listed in the ini (face 10-12, body 3-5, hands 2,
@@ -164,6 +180,10 @@ the file each value came from and warns when the two files disagree.
 - **I hit a sleeping NPC and they woke.** That is the Sleep spell: it is only sleep.
 - **I crouched, activated a knocked-out NPC and got a "Cancel / Activate" box.** That is Diary of Mine: pick Activate.
 - **The loot showed a pickpocket panel and my items are stolen.** That is MageVR Reborn's VR Backpack (see the looting note).
+- **My follower knelt instead of being knocked out.** `fKnockOutChanceFollowers` is below 100 and she lost the roll this time - the log
+  says `knock-out roll … NOT knocked out`. Bash her, heal her, or let her get up.
+- **My follower died.** `fFollowerDeathChance` is above 0 - the log says `DEATH roll … she DIES`. Set it to 0 to turn it off.
+- **SkyrimNet talks about every wake-up after a big fight.** Raise `fWakeNarrationAsEvent` and / or `fWakeNarrationCooldownSeconds`.
 
 ## Console (select the NPC first)
 `sbko help` lists everything. Useful ones: `sbko status` (what the mod knows about this NPC; `sbkos` does the same), `sbkot` (end this

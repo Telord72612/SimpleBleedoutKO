@@ -71,8 +71,9 @@ namespace SBKO::Helper
     bool SetSleepMark(RE::FormID a_id, std::int32_t a_mark, bool a_notify);   // u6c: the Sleep spell's prompt marker
     bool HealthPct(RE::FormID a_id, FloatReply a_reply);
 
-    // M1c: the timer-wake narration. a_narrate = SkyrimNetPresent() (the helper hands the line to SkyrimNet only then).
-    bool NarrateWake(RE::FormID a_id, std::int32_t a_hours, bool a_notify, bool a_narrate);
+    // M1c: the timer-wake narration. a_narrate (2.2.0) = 0 no SkyrimNet line (SkyrimNet absent), 1 out loud (DirectNarration), 2 quiet
+    // (RegisterPersistentEvent: known, no dialogue) - fWakeNarrationAsEvent picks 1 or 2.
+    bool NarrateWake(RE::FormID a_id, std::int32_t a_hours, bool a_notify, std::int32_t a_narrate);
 
     // M1c: does the VM know the script `SkyrimNetApi`? TypeIsValid, cached until ClearCache (kNewGame / kPostLoadGame);
     // the answer is logged once per cache fill.
@@ -95,12 +96,16 @@ namespace SBKO::Helper
     bool LetGo(RE::FormID a_id, float a_savedHealRate, std::int32_t a_potionMask, std::int32_t a_flags, float a_wakeHealth,
                float a_wakeFrac, DoneReply a_done);
     bool ReAdopt(RE::FormID a_id, bool a_shove, float a_carriedHealRate, bool a_noFdcRoll, FloatReply a_reply);   // u6 fix 2
-    bool NarrateHealWake(RE::FormID a_id, bool a_notify, bool a_narrate);
+    bool NarrateHealWake(RE::FormID a_id, bool a_notify, std::int32_t a_narrate);   // a_narrate: as NarrateWake (2.2.0)
     bool SayTooInjured(RE::FormID a_id, bool a_notify);
 
     // 2.1.0 (bLootKnockedOut): SBKO_Helper.LootInventory - her inventory opens for the player (OpenInventory(true), free looting).
     // false = not dispatched (SBKO_Helper.pex without LootInventory, or the VM not ready)
     bool LootInventory(RE::FormID a_id);
+    // 2.2.0 (fFollowerDeathChance): SBKO_Helper.KillFollower - the death roll said she dies of her wounds: her base record's essential /
+    // protected / invulnerable flags off, Kill with no killer; still alive (a quest keeps her alive) = the flags put back. a_notify = the
+    // on-screen line (bNotify). false = not dispatched (SBKO_Helper.pex without KillFollower, or the VM not ready)
+    bool KillFollower(RE::FormID a_id, bool a_notify);
 
     // ---- u7a ----
     bool FdcHit(RE::FormID a_id, const std::string& a_hit, bool a_deathOnly);                        // U4
