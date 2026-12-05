@@ -106,6 +106,14 @@ namespace SBKO::Helper
     // protected / invulnerable flags off, Kill with no killer; still alive (a quest keeps her alive) = the flags put back. a_notify = the
     // on-screen line (bNotify). false = not dispatched (SBKO_Helper.pex without KillFollower, or the VM not ready)
     bool KillFollower(RE::FormID a_id, bool a_notify);
+    // 2.2.1 "knocked out = waiting": SBKO_Helper.HoldFollowerWait - her WaitingForPlayer set to 1 (+ EvaluatePackage); the reply = her
+    // value before (< 0 = gone / dead). RestoreFollowerWait - that value back (+ EvaluatePackage), only while it is still SBKO's 1.
+    // false = not dispatched (an older SBKO_Helper.pex without them, or the VM not ready)
+    bool HoldFollowerWait(RE::FormID a_id, FloatReply a_reply);
+    bool RestoreFollowerWait(RE::FormID a_id, float a_value);
+    // 2.2.2: SBKO_DeD.IsDowned - asks DeD Defeat (DeDService.IsDowned / IsPacified) whether it still holds her: the reply 1 = yes,
+    // 0 = no, -1 = not found. Called only while DeD_Framework.esp is loaded. false = not dispatched (no SBKO_DeD.pex, the VM not ready)
+    bool DedIsDowned(RE::FormID a_id, FloatReply a_reply);
 
     // ---- u7a ----
     bool FdcHit(RE::FormID a_id, const std::string& a_hit, bool a_deathOnly);                        // U4

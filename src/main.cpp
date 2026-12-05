@@ -220,12 +220,26 @@
 //   WakeNarrationMode) - a healer waking 12 followers no longer floods SkyrimNet. NarrateWake / NarrateHealWake: aiNarrate 0 / 1 / 2.
 //   + fWakeNarrationCooldownSeconds (real seconds, default 0 = none): after one SkyrimNet wake-up line, the next ones are not sent
 //   until the cooldown has passed (WakeNarrationMode -> -1 = skipped; the HUD line still shows).
+// 2.2.1: (A) "knocked out = waiting" - a knocked-out FOLLOWER gets WaitingForPlayer 1 (SBKO_Helper.HoldFollowerWait, after the
+//   knock-out is confirmed) and her own value back once she is up (RestoreFollowerWait); co-saved in its own record 'WAIT'. The
+//   game's follow package no longer carries her through load doors, which tore her ragdoll from her actor. dev2 (hardened after
+//   review): her own value is read in C++ and saved under the lock BEFORE "wait" goes out; the ONE give-back is WaitBackPass at the
+//   end of every check - only when SBKO no longer holds her, she is alive, near the player (OutOfPlayerArea) and standing (not
+//   unconscious / ragdolled / getting up); a failed give-back keeps the value and tries again. Off switch bKnockedOutFollowersWait
+//   (Nether's Follower Framework users: 0 - its own wait timers would dismiss her). (B) the knock-out WAITS while she is outside the player's loaded area (Detect:
+//   OutOfPlayerArea) - she keeps the game's bleedout until he is near, so no ragdoll is made where physics does not run.
+// 2.2.2: DeD Defeat (Delectatio et Dominium, DeD_Framework.esp) holds a downed person in its own bleedout pose and re-poses her
+//   every frame; SBKO's knock-out (unconscious + ragdoll) fought that pose ("ragdoll dance"). Anyone DeD holds down is now TAKEN
+//   (TakenBy -> TakenKind::kDeD; signals: DeD's DeD_Downed / DeD_Recovered ModEvents (DedSink, co-saved 'DEDH') or her running AI
+//   package = DeD_DownedHoldPackage): SBKO never knocks her out, and lets go if it held her - unconscious + Paralysis off now,
+//   NoBleedoutRecovery + her Health left to DeD (LetGo flag 16), HealRate / potions / SeverActions given back when DeD lets her up
+//   (the released watch, as for VRTE). WaitBackPass also waits while another mod holds her or she is bleeding out.
 // NOTE: the v10 mod's Papyrus user log is `Logs/Script/User/SimpleBleedoutKO.N.log` - a different folder from this
 // DLL's `SKSE/SimpleBleedoutKO.log`, no clash.
 
 namespace
 {
-    constexpr REL::Version kVersion{ 2, 2, 0 };
+    constexpr REL::Version kVersion{ 2, 2, 2 };
 
     // "SE 1.5.97.0" / "AE 1.6.1170.0" / "VR 1.4.15.0" - the runtime this DLL was loaded into (REL::Module).
     std::string RuntimeName()
@@ -236,7 +250,7 @@ namespace
 
     std::string Banner()
     {
-        return std::format("SimpleBleedoutKO 2.2.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
+        return std::format("SimpleBleedoutKO 2.2.2 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
                            "heal / timer wake, combat-end heal guard, bash / mace knock-out, knock-out roll for ordinary NPCs + chance for followers / protected, the Sleep "
                            "spell, woken-to-talk narration, Injury Engine skin marks, SBKO_API; console 'sbko help' / 'sbkos' / 'sbkou' / 'sbkot'",
                            RuntimeName());
@@ -347,7 +361,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
     logger::info("==================================================");
     logger::info("{}", Banner());
-    logger::info("runtime {} {} - build 2.2.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
+    logger::info("runtime {} {} - build 2.2.2",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
                  REL::Module::get().version().string());
     if (!kept.empty()) logger::info("{}", kept);
     logger::info("==================================================");

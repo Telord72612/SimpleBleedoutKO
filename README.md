@@ -1,4 +1,4 @@
-# SimpleBleedoutKO 2.2.0
+# SimpleBleedoutKO 2.2.2
 
 **Knock-outs instead of endless bleedout.** When a follower, a quest NPC or any other protected / essential character drops, they are
 **knocked out cold** - ragdolled, unconscious, not regenerating - and they stay down until **you heal them** or a few game hours pass.
@@ -9,6 +9,8 @@ round dazed and confused.
 One SKSE plugin for **Skyrim SE, AE and VR**. **Tested in Skyrim VR 1.4.15.** On SE / AE it is checked against the game files
 (SE 1.5.97, AE 1.6.1170 and 1.7.104) but **not yet run in game** - please report how it goes and attach `SimpleBleedoutKO.log`.
 
+**New in 2.2.2:** a knocked-out follower waits where she fell (the game no longer drags her through doors while she is down), a
+knock-out waits until you are near, and DeD Defeat (Delectatio et Dominium) is respected.
 **New in 2.2.0:** a knock-out *chance* for followers and protected NPCs, a built-in follower *death* chance (no other mod needed),
 quieter SkyrimNet wake-ups for big parties, and a much simpler `SBKO_Setting.ini`.
 **New in 2.1.0:** an easy settings file (`SBKO_Setting.ini`), switches for who gets knocked out, looting a knocked-out NPC while
@@ -108,6 +110,8 @@ A SkyrimNet prompt pack (`telord.simplebleedoutko`) tells the AI:
 - **PLANCK** (VR) - the head-only mace rule.
 - **Devious Devices** - its items never count as armour or a helmet.
 - **MageVR Reborn** (VR) - see the looting note above.
+- **DeD Defeat** (Delectatio et Dominium) - anyone it holds down is left to it: never knocked out by this mod, and let go if this mod
+  already had them. **Not yet run in game together** - please report.
 
 ---
 
@@ -152,6 +156,9 @@ the file each value came from and warns when the two files disagree.
   2 everyone protected, 1 followers only, 0 off) - in Skyrim VR, and since 2.1.0 on SE / AE too. On a game build it does not recognise,
   this guard switches itself off and says so in the log.
 - **Diary of Mine users:** set `bSleepWakeOnTalk = 0`, or talking to a sleeper wakes them before you can choose Tie-up or Bag.
+- **Knocked-out followers wait:** while she is knocked out, a follower is set to wait (as with "Wait here"), so the game does not pull
+  her body through doors after you. She follows again once she is up and you are near. Like any waiting follower, she goes home if you
+  stay away about 3 game days. Nether's Follower Framework users: `bKnockedOutFollowersWait = 0` (its wait timer could dismiss her).
 - The log: `Documents/My Games/<game>/SKSE/SimpleBleedoutKO.log` - attach it to any bug report.
 
 ## Compatibility
@@ -164,7 +171,7 @@ the file each value came from and warns when the two files disagree.
   knock-out roll (`fKnockOutChanceFollowers` below 100) gets the game's plain bleedout, so Follower Death and Injury Chance gets its
   normal turn on her.
 - **Other bleedout / knock-out managers** (bleedout revamps, a follower framework's bleedout recovery, NPC-revive mods): only one mod should
-  own the knock-out. Turn their bleedout handling off.
+  own the knock-out. Turn their bleedout handling off (DeD Defeat is handled by this mod - see above).
 - **Overlay mods** (SlaveTats, other RaceMenu overlay users): the marks only use the slots listed in the ini (face 10-12, body 3-5, hands 2,
   feet 2) and skip any slot another mod holds.
 - One light plugin (ESL-flagged), no vanilla record edited.
@@ -173,6 +180,8 @@ the file each value came from and warns when the two files disagree.
 
 ## FAQ
 - **My follower won't get up.** Heal them - any healing spell, staff, scroll or potion - or wait 6-12 game hours.
+- **Someone dropped while I was indoors (or in another area) and just kneels.** By design since 2.2.2: the knock-out waits until you
+  are near, then it happens.
 - **No skin marks at all.** Check the log's `[marks] start:` line: RaceMenu missing, Battle Wounds not installed as loose files, or Injury
   Engine missing. In VR, see the Injury Engine note above.
 - **Body marks but no face marks.** Raise RaceMenu's face overlay count (Installation, step 2).

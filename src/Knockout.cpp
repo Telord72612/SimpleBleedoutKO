@@ -281,6 +281,17 @@ namespace SBKO::Knockout
         // knock-out), seconds f32, game hour f32
         constexpr std::uint32_t kChokeType    = 'CHOK';
         constexpr std::uint32_t kChokeVersion = 1;
+        // 2.2.1: a knocked-out FOLLOWER's WaitingForPlayer from before SBKO set "wait" - its OWN record (STAT layout unchanged; an older
+        // DLL skips an unknown type). count u32, then per item: id u32, the saved value f32
+        constexpr std::uint32_t kWaitType    = 'WAIT';
+        constexpr std::uint32_t kWaitVersion = 1;
+        // 2.2.2: the people DeD Defeat holds down (its own DeD_Downed events) - its OWN record. count u32, then per item: id u32
+        constexpr std::uint32_t kDedType    = 'DEDH';
+        constexpr std::uint32_t kDedVersion = 1;
+        // 2.2.2: Delectatio et Dominium's DeD Defeat (DeDDowned.dll + DeDService.dll; light plugin DeD_Framework.esp, v0.6.4):
+        // DeD_DownedHoldPackage = the AI package it holds a downed person with (through PapyrusUtil)
+        constexpr const char* kDedPlugin           = "DeD_Framework.esp";
+        constexpr RE::FormID  kDedHoldPackageLocal = 0x807;
         // u2c fix 6: "not read" for a Health fraction (a real one can be negative: an NPC below 0 HP in bleedout)
         constexpr float kNoRead = -1000.0f;
 
@@ -498,6 +509,8 @@ namespace SBKO::Knockout
             kCaptive = 1,   // DoM capture / tie / a restrained life state: the flag stays (DoM owns her); Paralysis 0 + the rest back
             kBag     = 2,   // a disable: SBKO clears the flag it set too (+ the load-safety belt). u2b fix: DoM's bag is kCaptive now
             kVrte    = 3,   // VRTE's choke KO (rank 5): SBKO touches NOTHING of hers now; its own part comes back when VRTE wakes her
+            kDeD     = 4,   // 2.2.2: DeD Defeat holds her down (its bleedout pose): SBKO's unconscious + Paralysis off NOW (they fight that
+                            //   pose); NoBleedoutRecovery + her Health left to DeD; HealRate / potions / SeverActions back when DeD lets her up
         };
 
         // u2a fix 1 (M-A): an NPC SBKO let go with her unconscious flag on (kCaptive / kVrte). Watched each check until she is
@@ -510,6 +523,8 @@ namespace SBKO::Knockout
             std::int32_t severPacked   = 0;
             bool         deferred      = false;              // kVrte: HealRate / potions / SeverActions not given back yet
             bool         givingBack    = false;              // the deferred give-back is in flight
+            std::uint8_t freeChecks    = 0;                  // 2.2.2: checks in a row she was free - the deferred give-back
+                                                             // waits for 2 (DeD restores its own saved HealRate a frame after its event)
             bool         hitKO         = false;              // u6 fix 1 (F1): she was a HIT knock-out - a re-adoption keeps the
                                                              // no-cap hold (RELS flag 0x04; an older save / DLL = a bleedout knock-out)
             std::int32_t sleepMark     = 0;                  // u6f: she was a Sleep-spell sleeper (2 / 1) - a re-adoption stays one (a hit
@@ -531,6 +546,8 @@ namespace SBKO::Knockout
         RE::TESFaction* g_domBagFaction   = nullptr;   // U2a: DOMActionInContainer
         RE::TESFaction* g_domTiedFaction  = nullptr;   // U2a: DOMActionTied
         RE::TESFaction* g_domSlaveFaction = nullptr;   // u2a fix 1: DOMActorFaction (released watch); u2b fix: also "taken" (TakenBy)
+        RE::TESPackage* g_dedHoldPackage  = nullptr;   // 2.2.2: DeD_Framework.esp DeD_DownedHoldPackage (null = not found)
+        bool            g_dedLoaded       = false;     // 2.2.2: DeD_Framework.esp on the load order - DeD Defeat's downs are "taken"
         RE::BGSKeyword* g_kwGhost         = nullptr;   // U6: ActorTypeGhost (null = not found - no ghost rule)
         RE::TESQuest*   g_questBrawl      = nullptr;   // U6: DGIntimidateQuest
         RE::TESQuest*   g_questC00        = nullptr;   // U6: C00
@@ -626,6 +643,25 @@ namespace SBKO::Knockout
             float hours   = 0.0f;
         };
         std::unordered_map<RE::FormID, ChokeLoose> g_chokeLoose;
+        // 2.2.1: "knocked out = waiting" - the followers SBKO set to WaitingForPlayer 1 at their knock-out, with the value they had
+        // before (given back by WaitBackPass once SBKO no longer holds her and she is alive, up and near the player). Co-saved ('WAIT').
+        // Its OWN leaf lock: never take g_mtx (or any other lock of ours) while holding g_waitMtx - so it is safe from any caller.
+        std::mutex                            g_waitMtx;
+        std::unordered_map<RE::FormID, float> g_waitSaved;
+        // 2.2.1: the ids whose give-back was SENT - their value stays in g_waitSaved for one more check (until Papyrus has run
+        // it), so a new knock-out in between reads her original value, not SBKO's own 1. g_waitMtx; not co-saved (a load sends again).
+        std::unordered_set<RE::FormID>        g_waitGiving;
+        std::atomic<bool>                     g_waitBackRefused{ false };   // the VM refused RestoreFollowerWait: no retry this run
+        // 2.2.2: the people DeD Defeat holds down, by its own ModEvents (sender = the actor): DeD_Downed adds; DeD_Recovered /
+        // DeD_TimeSkipCleared take away; her death and a load (revert) too. Co-saved ('DEDH'). Its OWN leaf lock: taken alone or inside
+        // g_mtx - never g_mtx (or g_waitMtx) while holding it.
+        std::mutex                     g_dedMtx;
+        std::unordered_set<RE::FormID> g_dedHeld;
+        // 2.2.2: notes not confirmed by DeD itself - restored from a save, heard while a game was loading, or left by a DeD
+        // let-go with NO person attached (she was not in memory when DeD sent it). Asked of DeD (SBKO_DeD.IsDowned) once she is in memory.
+        std::unordered_set<RE::FormID> g_dedUnsure;
+        std::unordered_set<RE::FormID> g_dedAsking;          // a question to DeD in flight
+        std::atomic<bool>              g_dedAskRefused{ false };   // SBKO_DeD.pex missing / refused: no questions this run
         std::atomic<std::size_t>                   g_chokeLooseCount{ 0 };   // mirror of g_chokeLoose.size() (the death sink's early-out)
 
         // ---- u7a M2: "woken to talk" -------------------------------------------------------------------------------------------------
@@ -969,6 +1005,74 @@ namespace SBKO::Knockout
             return a_actor && g_vrteFaction && a_actor->GetFactionRank(g_vrteFaction, false) == kVrteKoRank;
         }
 
+        // 2.2.2: DeD Defeat (Delectatio et Dominium) holds her DOWN - its own bleedout pose, put back every frame when her graph leaves it.
+        // SBKO's knock-out (unconscious + ragdoll) pulled her out of that pose, DeD posed her up again, SBKO put her back down: the
+        // "ragdoll dance". So SBKO never knocks out or re-asserts on her, and lets go if it held her (TakenBy). Two signals, either is
+        // enough: DeD's own DeD_Downed event (g_dedHeld) or her running AI package = DeD's hold package. Returns which (for the log).
+        const char* DedHolds(RE::Actor* a_actor)
+        {
+            if (!a_actor || !g_dedLoaded) return nullptr;
+            {
+                std::scoped_lock lk(g_dedMtx);
+                if (g_dedHeld.contains(a_actor->GetFormID())) return "DeD Defeat holds her down (its DeD_Downed event)";
+            }
+            if (g_dedHoldPackage && a_actor->GetCurrentPackage() == g_dedHoldPackage)
+                return "DeD Defeat holds her down (its hold package DeD_DownedHoldPackage)";
+            return nullptr;
+        }
+
+        // 2.2.2: DeD Defeat's downed-state ModEvents (DeDService.psc: sender = the actor, strArg = detail). Any thread: g_dedMtx only,
+        // one log line per event. DeD_PacifyEnded / DeD_Recovering are logged only (a scene's pacify, or standing while still DeD's).
+        class DedSink final : public RE::BSTEventSink<SKSE::ModCallbackEvent>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* a_event, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
+            {
+                if (!a_event) return RE::BSEventNotifyControl::kContinue;
+                const char* n = a_event->eventName.c_str();
+                if (!n || _strnicmp(n, "DeD_", 4) != 0) return RE::BSEventNotifyControl::kContinue;
+                int what = 0;   // 1 = down, 2 = let go, 3 = logged only
+                if (_stricmp(n, "DeD_Downed") == 0)
+                    what = 1;
+                else if (_stricmp(n, "DeD_Recovered") == 0 || _stricmp(n, "DeD_TimeSkipCleared") == 0)
+                    what = 2;
+                else if (_stricmp(n, "DeD_Recovering") == 0 || _stricmp(n, "DeD_PacifyEnded") == 0)
+                    what = 3;
+                if (!what) return RE::BSEventNotifyControl::kContinue;
+                const RE::FormID id      = a_event->sender ? a_event->sender->GetFormID() : 0;
+                const bool       ready   = g_gameReady.load();
+                bool             changed = false;
+                std::size_t      unsure  = 0;
+                {
+                    std::scoped_lock lk(g_dedMtx);
+                    if (!id) {   // DeD sends with NO person when she is not in memory - every note is asked again
+                        if (what == 2)
+                            for (const RE::FormID h : g_dedHeld) unsure += g_dedUnsure.insert(h).second ? 1 : 0;
+                    } else if (what == 1) {
+                        changed = g_dedHeld.insert(id).second;
+                        if (!ready) g_dedUnsure.insert(id);   // an old world's task run after a load: asked
+                    } else if (what == 2) {
+                        changed = g_dedHeld.erase(id) > 0;
+                        g_dedUnsure.erase(id);
+                    }
+                }
+                const char* d = a_event->strArg.c_str();
+                if (!id) {
+                    logger::info("[DeD] {} with NO person attached ('{}') - she was not in memory; {}", n, d ? d : "",
+                                 what == 2 ? std::format("SBKO asks DeD about its {} unconfirmed note(s) as each comes back", unsure)
+                                           : std::string("nothing to do"));
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                logger::info("[DeD] {} on 0x{:08X} ('{}') - {}", n, id, d ? d : "",
+                             what == 1 ? (changed ? "DeD Defeat holds her down: SBKO stands aside (no knock-out; lets go if it held her)"
+                                                  : "already noted as DeD's")
+                             : what == 2 ? (changed ? "DeD Defeat let her go: SBKO may act on her again" : "she was not noted as DeD's")
+                                         : "logged only (no change)");
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
+        DedSink g_dedSink;
+
         // U1: protected / essential on the reference (Actor.cpp:977-980, :1122-1125 - boolFlags) or on the base
         // (TESActorBaseData.h:102, :106).
         // u2d (5): essential / protected, the reference's runtime flags and the base record's, apart (the engine bonus's test is
@@ -1062,6 +1166,194 @@ namespace SBKO::Knockout
             std::scoped_lock lk(g_mtx);
             const auto       it = g_koRoll.find(a_id);
             return it != g_koRoll.end() && !it->second.won;
+        }
+
+        // 2.2.1 "knocked out = waiting": the game's own follow package (Skyrim.esm FollowerPackageTemplate: Follow while WaitingForPlayer
+        // == 0) carries a knocked-out follower through load doors onto the door's arrival marker - outside the loaded area it ignores her
+        // ragdoll and paralysis - and her ragdoll is torn from her actor (body under the floor, the actor a "ghost" at the door). So a
+        // knocked-out FOLLOWER is set to wait (WaitingForPlayer 1, as "Wait here" in dialogue) and her own value is given back at every way
+        // out of the hold (WaitBackPass, below). Task context, g_waitMtx only (a leaf). A sent give-back is marked "giving" and forgotten one
+        // check later; a REFUSED one (an older SBKO_Helper.pex without RestoreFollowerWait - the VM refuses it every time this
+        // run) keeps every value, said once, and no more tries this run (no warning per follower per check) - the values are
+        // co-saved, so a later run with the right script gives them back.
+        void RestoreWaitIfSaved(RE::FormID a_id, const char* a_why)
+        {
+            if (g_waitBackRefused.load(std::memory_order_relaxed)) return;
+            float old = -1.0f;
+            {
+                std::scoped_lock lk(g_waitMtx);
+                const auto       it = g_waitSaved.find(a_id);
+                if (it == g_waitSaved.end() || g_waitGiving.contains(a_id)) return;
+                old = it->second;
+            }
+            if (!Helper::RestoreFollowerWait(a_id, old)) {   // kept (never lost on a failed send)
+                if (!g_waitBackRefused.exchange(true))
+                    logger::warn("[KO] 0x{:08X} {} - her own WaitingForPlayer ({:g}) could NOT be given back (SBKO_Helper.pex has no "
+                                 "RestoreFollowerWait - an older script?) - every waiting follower's value is KEPT in the save; no more "
+                                 "tries this run", a_id, a_why, old);
+                return;
+            }
+            {
+                std::scoped_lock lk(g_waitMtx);
+                g_waitGiving.insert(a_id);
+            }
+            logger::info("[KO] 0x{:08X} {} - she follows again: WaitingForPlayer given back ({:g})", a_id, a_why, old);
+        }
+
+        // The reply of SBKO_Helper.HoldFollowerWait - LOG ONLY: her own value was read and saved in C++ before the call went
+        // out (OnKnockOutUReply), so a save / load or a lost reply cannot lose it. Task context.
+        void OnHoldWaitReply(RE::FormID a_id, bool a_ok, float a_before, const std::string& a_who)
+        {
+            if (!a_ok)
+                logger::warn("[KO] {} HoldFollowerWait gave no reply (SBKO_Helper.pex without it? an older script) - she may NOT wait", a_who);
+            else if (a_before >= 0.0f)
+                logger::info("[KO] {} is a follower: set to WAIT while knocked out (WaitingForPlayer {:g} -> 1) - the game and follower mods "
+                             "will not carry her through doors; her own value comes back once she is up", a_who, a_before);
+        }
+
+        // The ONE way her own value comes back: at every check, for every follower SBKO set to wait - once SBKO no longer
+        // holds her (woken, let go, cleared, the load safety), she is alive, NOT unconscious and not ragdolled / getting up (so the game
+        // cannot carry a falling body through a door). A created NPC the game deleted, or a dead one = forgotten; one only out of memory
+        // (her cell unloaded) is KEPT - she comes back with her cell (the load safety's own rule). The end of Tick, NO lock of ours
+        // held: g_waitMtx (copy), then g_mtx per NPC (never nested the other way).
+        const char* OutOfPlayerArea(RE::Actor* a_actor);   // below (fix B)
+        const char* TakenBy(RE::Actor* a_actor, TakenKind& a_kind);   // below (2.2.2: WaitBackPass asks it)
+
+        // 2.2.2: DeD's answer about an unconfirmed note (SBKO_DeD.IsDowned: 1 = downed or pacified, 0 = not DeD's, -1 = not
+        // found). Task context; g_dedMtx only. A load in between (generation) = dropped: the new world asks again.
+        void OnDedAnswer(RE::FormID a_id, bool a_ok, float a_v, std::uint32_t a_gen)
+        {
+            if (a_gen != g_generation.load()) return;
+            int verdict = 0;
+            {
+                std::scoped_lock lk(g_dedMtx);
+                g_dedAsking.erase(a_id);
+                if (!a_ok) {
+                    g_dedUnsure.erase(a_id);   // cannot ask: the note stays as it is
+                    verdict = 1;
+                } else if (a_v < -0.5f) {
+                    verdict = 2;               // not found by the script: asked again at a later check
+                } else if (a_v >= 0.5f) {
+                    g_dedUnsure.erase(a_id);
+                    verdict = 3;
+                } else {
+                    g_dedUnsure.erase(a_id);
+                    g_dedHeld.erase(a_id);
+                    verdict = 4;
+                }
+            }
+            if (verdict == 1) {
+                if (!g_dedAskRefused.exchange(true))
+                    logger::warn("[DeD] could not ask DeD Defeat about 0x{:08X} (SBKO_DeD.pex missing or refused?) - SBKO keeps its notes of "
+                                 "DeD's downs as they are; no more questions this run", a_id);
+            } else if (verdict == 3) {
+                logger::info("[DeD] 0x{:08X} asked: DeD Defeat still holds her (downed or pacified) - SBKO keeps standing aside", a_id);
+            } else if (verdict == 4) {
+                logger::info("[DeD] 0x{:08X} asked: DeD Defeat no longer holds her - SBKO's note dropped (SBKO may act on her again)", a_id);
+            }
+        }
+
+        // 2.2.2: at the end of every check, each unconfirmed note whose person is in memory is asked of DeD itself. A created
+        // person the game deleted, or a dead one, is dropped. No lock of ours held on entry; g_dedMtx only, never across the call out.
+        void DedAskPass()
+        {
+            if (!g_dedLoaded || g_dedAskRefused.load()) return;
+            std::vector<RE::FormID> ids;
+            {
+                std::scoped_lock lk(g_dedMtx);
+                if (g_dedUnsure.empty()) return;
+                for (const RE::FormID id : g_dedUnsure)
+                    if (!g_dedAsking.contains(id)) ids.push_back(id);
+            }
+            const std::uint32_t gen  = g_generation.load();
+            auto                drop = [](RE::FormID a_id) {
+                std::scoped_lock lk(g_dedMtx);
+                g_dedUnsure.erase(a_id);
+                g_dedHeld.erase(a_id);
+            };
+            for (const RE::FormID id : ids) {
+                auto* a = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (!a) {
+                    if ((id >> 24) == 0xFF && !RE::TESForm::LookupByID(id)) drop(id);   // a created person the game deleted
+                    continue;                                                           // else: asked when she is in memory
+                }
+                if (sbko::IsDeadNow(a)) {
+                    drop(id);
+                    continue;
+                }
+                {
+                    std::scoped_lock lk(g_dedMtx);
+                    g_dedAsking.insert(id);
+                }
+                if (!Helper::DedIsDowned(id, [id, gen](bool a_ok, float a_v) {
+                        TaskRelay::Add([id, gen, a_ok, a_v] { OnDedAnswer(id, a_ok, a_v, gen); });
+                    }))
+                    OnDedAnswer(id, false, 0.0f, gen);   // not dispatched = no answer
+            }
+        }
+
+        void WaitBackPass()
+        {
+            std::vector<std::pair<RE::FormID, bool>> ids;   // id, its give-back already sent
+            {
+                std::scoped_lock lk(g_waitMtx);
+                if (g_waitSaved.empty()) return;
+                ids.reserve(g_waitSaved.size());
+                for (const auto& [id, v] : g_waitSaved) ids.emplace_back(id, g_waitGiving.contains(id));
+            }
+            auto forget = [](RE::FormID a_id) {
+                std::scoped_lock lk(g_waitMtx);
+                g_waitSaved.erase(a_id);
+                g_waitGiving.erase(a_id);
+            };
+            for (const auto& [id, giving] : ids) {
+                auto* a = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (!a) {
+                    if ((id >> 24) == 0xFF && !RE::TESForm::LookupByID(id)) forget(id);   // a created NPC the game deleted
+                    continue;                                                              // else: back with her cell
+                }
+                if (sbko::IsDeadNow(a)) {   // nothing to give back to a corpse
+                    forget(id);
+                    continue;
+                }
+                bool held = false;
+                {
+                    std::scoped_lock lk(g_mtx);
+                    const auto       it = g_map.find(id);
+                    held = it != g_map.end() && (it->second.releasing || Held(it->second.state) || it->second.state == State::kDown);
+                }
+                if (held) continue;   // (a new knock-out clears "giving" itself - OnKnockOutUReply)
+                if (giving) {         // sent at the last check - Papyrus has run it since: done
+                    forget(id);
+                    continue;
+                }
+                if (!a->Get3D() || OutOfPlayerArea(a)) continue;   // not near you: she keeps waiting where she is (no door carry)
+                TakenKind tk = TakenKind::kNone;
+                if (TakenBy(a, tk)) continue;   // 2.2.2: another mod holds her (DeD Defeat's down, DoM, VRTE): later
+                const auto* st   = a->AsActorState();
+                const bool  down = (st && (st->IsUnconscious() || st->IsBleedingOut() ||
+                                           st->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal)) ||
+                                  a->IsInRagdollState();
+                if (down) continue;   // still down (another mod holds her) or getting up: later
+                RestoreWaitIfSaved(id, "she is up and near you");
+            }
+        }
+
+        // 2.2.1 (fix B): her knock-out waits while she is OUTSIDE the player's loaded area - you indoors and she outdoors (or the reverse),
+        // another interior, or her cell detached. The physics of an area the player is not in does not run, so a ragdoll made there is
+        // left "away" from its world and torn from her actor when she is moved. She keeps the game's own bleedout meanwhile (a protected /
+        // essential NPC cannot die of it); the knock-out comes when the player is near again. nullptr = in the area. Inline reads only.
+        const char* OutOfPlayerArea(RE::Actor* a_actor)
+        {
+            const auto* cell = a_actor ? a_actor->GetParentCell() : nullptr;
+            if (!cell) return "she has no cell";
+            if (!cell->IsAttached()) return "her cell is not in your loaded area";
+            const auto* pc    = RE::PlayerCharacter::GetSingleton();
+            const auto* pcell = pc ? pc->GetParentCell() : nullptr;
+            if (pcell && cell->IsInteriorCell() != pcell->IsInteriorCell())
+                return pcell->IsInteriorCell() ? "you are indoors and she is outside" : "she is indoors and you are outside";
+            if (pcell && cell->IsInteriorCell() && cell != pcell) return "she is in another interior";
+            return nullptr;
         }
 
         // U1: which of Smart NPC Potions' three abilities she has now (mask 1|2|4). Actor::HasSpell = RELOCATION_ID 37828 /
@@ -2072,25 +2364,31 @@ namespace SBKO::Knockout
         //   kBag (a disable): the same + unconscious off (SBKO set it, nothing else holds her);
         //   kVrte (VRTE's choke KO, rank 5): NOTHING of hers is touched now - VRTE owns Paralysis / unconscious and has just saved
         //   SBKO's HealRate 0 as "hers"; SBKO's part comes back when VRTE wakes her (the released watch).
+        //   kDeD (2.2.2, DeD Defeat's down): unconscious off + Paralysis 0 now (they fight its bleedout pose); NoBleedoutRecovery and her
+        //   Health left to DeD's hold (LetGo flag 16); HealRate / potions / SeverActions deferred like kVrte (DeD saved SBKO's 0 as hers).
         // u2a fix 1: the entry STAYS (releasing) until LetGo's reply - a LetGo that was not dispatched is retried at the next check
         // (m-3); OnLetGoDone then forgets her and keeps watching a kCaptive / kVrte NPC (g_released) or belts a kBag one.
         void LetGoNow(Entry& e, RE::FormID a_id, const char* a_why, TakenKind a_kind, std::vector<Call>& a_calls)
         {
             if (e.releasing) return;
             CloseOurLoot(a_id, "is let go");   // 2.1.0
-            const bool clearBleed = true;   // u2c fix 4: SBKO set NoBleedoutRecovery on every hold (the psc clears it on every LetGo too)
+            const bool ded        = a_kind == TakenKind::kDeD;   // 2.2.2: DeD Defeat's bleedout pose holds her now
+            const bool clearBleed = !ded;   // u2c fix 4: SBKO set NoBleedoutRecovery on every hold; 2.2.2: DeD's hold keeps it (and her Health)
             const bool vrte       = a_kind == TakenKind::kVrte;
-            const bool clearUnc   = a_kind == TakenKind::kBag;
-            const std::int32_t flags = (clearBleed ? 1 : 0) | (clearUnc ? 2 : 0) | (vrte ? 0 : 4) | (vrte ? 0 : 8);
+            const bool clearUnc   = a_kind == TakenKind::kBag || ded;   // 2.2.2: SBKO's unconscious fights DeD's pose - off now
+            const bool deferred   = vrte || ded;   // HealRate / potions / SeverActions come back when that mod lets her up
+            const std::int32_t flags = (clearBleed ? 1 : 0) | (clearUnc ? 2 : 0) | (vrte ? 0 : 4) | (deferred ? 0 : 8) | (ded ? 16 : 0);
             e.releasing   = true;
             e.releaseKind = static_cast<std::uint8_t>(a_kind);
             e.serial      = ++g_serial;
             logger::info("[KO] {} TAKEN BY ANOTHER MOD ({}) - SBKO lets go (LetGo: {}{}{}, rank 0) and stops holding her",
                          e.who, a_why,
-                         vrte ? std::string("nothing of VRTE's touched; HealRate / potions / SeverActions come back when VRTE wakes her")
-                              : std::format("Paralysis 0, HealRate {}, potions mask {}, SeverActions {}",
-                                            e.savedHealRate >= 0.0f ? std::format("{:.4f}", e.savedHealRate) : std::string("base"),
-                                            (std::max)(0, e.potionMask), e.severExcluded ? "include" : "-"),
+                         vrte  ? std::string("nothing of VRTE's touched; HealRate / potions / SeverActions come back when VRTE wakes her")
+                         : ded ? std::string("Paralysis 0 - NoBleedoutRecovery and her Health left to DeD's hold; HealRate / potions / "
+                                             "SeverActions come back when DeD lets her up")
+                               : std::format("Paralysis 0, HealRate {}, potions mask {}, SeverActions {}",
+                                             e.savedHealRate >= 0.0f ? std::format("{:.4f}", e.savedHealRate) : std::string("base"),
+                                             (std::max)(0, e.potionMask), e.severExcluded ? "include" : "-"),
                          clearBleed ? ", NoBleedoutRecovery off" : "",
                          vrte ? "" : clearUnc ? ", unconscious off" : ", unconscious left as it is (SBKO watches for her release)");
             a_calls.push_back(Call{ .kind     = Call::Kind::kLetGo,
@@ -2098,9 +2396,9 @@ namespace SBKO::Knockout
                                     .serial   = e.serial,
                                     .healRate = e.savedHealRate,
                                     .who      = e.who,
-                                    .mask     = vrte ? 0 : (std::max)(0, e.potionMask),
+                                    .mask     = deferred ? 0 : (std::max)(0, e.potionMask),
                                     .flags    = flags });
-            if (!vrte && e.severExcluded) {
+            if (!deferred && e.severExcluded) {
                 a_calls.push_back(Call{ .kind = Call::Kind::kSeverUnguard, .id = a_id, .who = e.who, .packed = e.severPacked });
                 e.severExcluded = false;
             }
@@ -2209,6 +2507,8 @@ namespace SBKO::Knockout
         {
             a_kind = TakenKind::kNone;
             if (!a_actor) return nullptr;
+            a_kind = TakenKind::kDeD;   // 2.2.2: FIRST - DeD's down keeps DeD's let-go (NoBleedoutRecovery + Health left to its hold)
+            if (const char* d = DedHolds(a_actor)) return d;
             a_kind = TakenKind::kCaptive;
             if (g_domFaction && a_actor->GetFactionRank(g_domFaction, false) >= 0)
                 return "Diary of Mine is capturing her (DOMBeingCaptured)";   // Abduct - DoM owns her now; the flag stays
@@ -2687,6 +2987,12 @@ namespace SBKO::Knockout
                     return;
                 }
                 if (foll && DiesFromDeathRoll(id, who, a_via)) return;            // 2.2.0: a follower's death roll first
+                if (const char* away = OutOfPlayerArea(a)) {   // 2.2.1 (fix B): no ragdoll made where physics does not run
+                    if (g_silentLogged.insert(id).second)
+                        logger::info("[KO] {} in bleedout again while coming to (seen by {}) - the knock-out WAITS: {} - she keeps the "
+                                     "game's own bleedout until you are near", e.who, a_via, away);
+                    return;
+                }
                 if (!normalNpc && !WinsKoRoll(a, id, foll, who, a_via)) return;   // 2.2.0: her knock-out roll for this bleedout
                 if (inGrace()) return;   // u2d: the bleedout grace first - every knock-out
                 g_koRoll.erase(id);      // 2.2.0: a won roll is used up by this knock-out
@@ -2715,6 +3021,12 @@ namespace SBKO::Knockout
             }
             if (normalNpc && verdict != BleedVerdict::kKnockOut) return;   // u6b (U5): her roll said no / not yet (PickBleedout logged it)
             if (foll && DiesFromDeathRoll(id, who, a_via)) return;            // 2.2.0: a follower's death roll first
+            if (const char* away = OutOfPlayerArea(a)) {   // 2.2.1 (fix B): no ragdoll made where physics does not run
+                if (g_silentLogged.insert(id).second)
+                    logger::info("[KO] {} in bleedout (seen by {}) - the knock-out WAITS: {} - she keeps the game's own bleedout until "
+                                 "you are near (a ragdoll made there would be torn from her when she is moved)", who, a_via, away);
+                return;
+            }
             if (!normalNpc && !WinsKoRoll(a, id, foll, who, a_via)) return;   // 2.2.0: her knock-out roll for this bleedout
             if (inGrace()) return;   // u2d: the bleedout grace first - every knock-out
             g_koRoll.erase(id);      // 2.2.0: a won roll is used up by this knock-out
@@ -2849,6 +3161,11 @@ namespace SBKO::Knockout
             float             chokeSecs = 0.0f;
             std::vector<Call> calls;
             const auto&       cfg = Settings::Get();
+            // 2.2.1 (hardened): a follower's own WaitingForPlayer, read HERE in C++ (main thread) and saved under the lock below BEFORE
+            // "wait" goes out - a save / load, a lost reply or a wake in between can no longer lose it
+            const bool  follWait = a && cfg.koFollowersWait && IsFollower(a);
+            const float waitNow  = follWait ? a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWaitingForPlayer) : -1.0f;
+            bool        holdWait = false, waitFresh = false;
             {
                 std::scoped_lock lk(g_mtx);
                 auto             it = g_map.find(a_id);
@@ -2884,6 +3201,11 @@ namespace SBKO::Knockout
                         } else if (e.sleepWakePending && !taken) {   // u6f: a hit / talk while she was still falling asleep
                             BeginSleepWake(e, a_id, cpp, calls);
                             SyncCount();
+                        } else if (follWait) {   // 2.2.1: no wake already started - she waits; g_waitMtx inside g_mtx (the allowed order)
+                            std::scoped_lock lkw(g_waitMtx);
+                            holdWait  = true;
+                            g_waitGiving.erase(a_id);   // a give-back sent just before is void - she is held again
+                            waitFresh = g_waitSaved.try_emplace(a_id, waitNow).second;   // kept if saved before (a re-adoption: the original)
                         }
                     }
                 }
@@ -2914,6 +3236,20 @@ namespace SBKO::Knockout
                                                                 : std::format("{:.4f}, passed to FinishWake unchanged", saved));
             }
             Run(calls);
+            if (holdWait) {   // 2.2.1: "wait" goes out only now - her own value is already saved (no lock held here)
+                const std::string whoCopy = who;
+                if (!Helper::HoldFollowerWait(a_id, [a_id, whoCopy](bool a_ok2, float a_before) {
+                        TaskRelay::Add([a_id, whoCopy, a_ok2, a_before] { OnHoldWaitReply(a_id, a_ok2, a_before, whoCopy); });
+                    })) {
+                    if (waitFresh) {   // nothing was sent: nothing to give back
+                        std::scoped_lock lkw(g_waitMtx);
+                        g_waitSaved.erase(a_id);
+                    }
+                    logger::warn("[KO] {} HoldFollowerWait NOT dispatched (SBKO_Helper.pex has no HoldFollowerWait - an older script?) - she "
+                                 "is NOT set to wait", who);
+                } else if (!waitFresh)
+                    logger::info("[KO] {} is a follower SBKO already set to wait (a re-adoption) - her saved own value is kept", who);
+            }
             switch (outcome) {
                 case Outcome::kLate:
                     logger::info("[KO] KnockOutU reply for 0x{:08X} came after her entry changed (died / save loaded) - ignored", a_id);
@@ -3060,7 +3396,7 @@ namespace SBKO::Knockout
                 if (a_serial == 0) {
                     if (auto it = g_released.find(a_id); it != g_released.end() && it->second.givingBack) {
                         g_released.erase(it);
-                        what = "VRTE's release: SBKO's part given back (HealRate, potions, SeverActions) - no longer watched";
+                        what = "VRTE's / DeD's release: SBKO's part given back (HealRate, potions, SeverActions) - no longer watched";
                     }
                 } else if (auto it = g_map.find(a_id); it != g_map.end() && it->second.serial == a_serial && it->second.releasing) {
                     Entry&          e    = it->second;
@@ -3079,7 +3415,7 @@ namespace SBKO::Knockout
                     } else {
                         Released r;
                         r.healRate      = e.savedHealRate;
-                        r.deferred      = kind == TakenKind::kVrte;
+                        r.deferred      = kind == TakenKind::kVrte || kind == TakenKind::kDeD;   // 2.2.2: DeD too
                         r.potionMask    = r.deferred ? e.potionMask : -1;
                         r.severExcluded = r.deferred && e.severExcluded;
                         r.severPacked   = r.severExcluded ? e.severPacked : 0;
@@ -3089,8 +3425,10 @@ namespace SBKO::Knockout
                         r.chokeSeconds  = e.chokeSeconds;
                         r.chokeHours    = e.chokeHours;
                         g_released[a_id] = r;
-                        what = r.deferred ? "released to VRTE; SBKO's part comes back when VRTE wakes her (watched)"
-                                          : "released; watched - re-adopted if she is given back still unconscious";
+                        what = kind == TakenKind::kDeD ? "released to DeD Defeat; SBKO's part (HealRate, potions, SeverActions) comes back "
+                                                         "when DeD lets her up (watched)"
+                               : r.deferred ? "released to VRTE; SBKO's part comes back when VRTE wakes her (watched)"
+                                            : "released; watched - re-adopted if she is given back still unconscious";
                     }
                     g_declined.insert(a_id);   // the scan never knocks her out while she stays in bleedout (e.g. mid-capture)
                     g_map.erase(it);
@@ -3217,6 +3555,16 @@ namespace SBKO::Knockout
             const int         life    = (a && a->AsActorState()) ? static_cast<int>(a->AsActorState()->GetLifeState()) : -1;
             if (deadNow) Marks::OnDeath(a_id);   // m34: the marks stay on the body, her marks record goes (no lock of ours held)
             if (deadNow) CloseOurLoot(a_id, "died");   // 2.1.0: the living-loot menu closes; her corpse is the game's own loot after
+            if (deadNow) {   // 2.2.1: a dead follower's saved "wait" is forgotten (nothing to give back to a corpse; g_waitMtx only)
+                std::scoped_lock lkw(g_waitMtx);
+                g_waitSaved.erase(a_id);
+                g_waitGiving.erase(a_id);
+            }
+            if (deadNow) {   // 2.2.2: DeD's down ends with her death (g_dedMtx only)
+                std::scoped_lock lkd(g_dedMtx);
+                g_dedHeld.erase(a_id);
+                g_dedUnsure.erase(a_id);
+            }
             std::string       who;
             State             was = State::kDown;
             std::vector<Call> calls;
@@ -3684,6 +4032,8 @@ namespace SBKO::Knockout
                 why = "in a brawl (DGIntimidateFaction)";
             else if (fight)
                 why = fight;
+            else if (bleeding && u5Normal && g_dedLoaded)   // 2.2.2: a normal NPC never bleeds out in the plain game - DeD Defeat's down
+                why = "in bleedout with DeD Defeat loaded - DeD's down (its event comes a frame after the hit)";
             else if (foll && !cfg.headHitFollowers)
                 why = "a follower (bHeadHitFollowers 0)";
             else if (!a->Get3D())
@@ -4663,6 +5013,8 @@ namespace SBKO::Knockout
                 why = "in a brawl (DGIntimidateFaction)";
             else if (fight)
                 why = fight;
+            else if (g_dedLoaded && st && st->IsBleedingOut())   // 2.2.2: DeD Defeat's down (its event comes a frame after the hit)
+                why = "in bleedout with DeD Defeat loaded - DeD's down (its event comes a frame after the hit)";
             else if (!a->Get3D())
                 why = "no 3D (not loaded)";
             else if (!Helper::Present())
@@ -5998,7 +6350,8 @@ namespace SBKO::Knockout
                                     ExternalClear(e, unc, para, st ? st->GetLifeState() : RE::ACTOR_LIFE_STATE::kAlive);
                                 if (d.letGo) {
                                     if (e.healthInFlight) break;   // M-1: a put-back of SBKO's is still running
-                                    LetGoNow(e, id, "restrained - taken by another mod", TakenKind::kCaptive, calls);
+                                    LetGoNow(e, id, "restrained - taken by another mod",
+                                             DedHolds(a) ? TakenKind::kDeD : TakenKind::kCaptive, calls);   // 2.2.2
                                     break;
                                 }
                                 if (d.sleepWake) {   // u6f: a sleeper woken by another mod (DoM's Wake) - she wakes, no re-assert
@@ -6193,7 +6546,8 @@ namespace SBKO::Knockout
                     }
                     TakenKind tk = TakenKind::kNone;
                     if (TakenBy(a, tk) || (g_domSlaveFaction && a->GetFactionRank(g_domSlaveFaction, false) >= 0)) {
-                        ++it;   // still taken (or now a DoM slave - DoM owns her): skip
+                        r.freeChecks = 0;   // 2.2.2
+                        ++it;               // still taken (or now a DoM slave - DoM owns her): skip
                         continue;
                     }
                     const auto* st = a->AsActorState();
@@ -6211,9 +6565,15 @@ namespace SBKO::Knockout
                     }
                     // conscious (awake, or in a bleedout of her own): no longer SBKO's business
                     if (r.deferred) {
-                        // VRTE woke her: SBKO's part comes back now (VRTE restored the HealRate it found - SBKO's 0)
+                        if (r.freeChecks < 1) {   // 2.2.2: free at TWO checks in a row - that mod's own restore lands first
+                            ++r.freeChecks;
+                            ++it;
+                            continue;
+                        }
+                        // VRTE woke her / DeD let her up (2.2.2): SBKO's part comes back now (that mod restored the HealRate it found -
+                        // SBKO's 0)
                         r.givingBack = true;
-                        logger::info("[KO] {} VRTE released her awake - SBKO gives back its part (HealRate {}, potions mask {}, "
+                        logger::info("[KO] {} VRTE / DeD Defeat let her go awake - SBKO gives back its part (HealRate {}, potions mask {}, "
                                      "SeverActions {})",
                                      who, r.healRate >= 0.0f ? std::format("{:.4f}", r.healRate) : std::string("base"),
                                      (std::max)(0, r.potionMask), r.severExcluded ? "include" : "-");
@@ -6310,6 +6670,8 @@ namespace SBKO::Knockout
             if (perfDue) EmitPerf(perfHeld, perfPutBacks);
             // m34 (build 3): the skin marks ride this check - no lock of ours held, the game not paused (no new timer)
             Marks::Tick(loaded);
+            WaitBackPass();   // 2.2.1: the ONE place a waiting follower gets her own WaitingForPlayer back (no lock held)
+            DedAskPass();     // 2.2.2: unconfirmed notes of DeD's downs are asked of DeD (no lock held)
         }
 
         // ---- event sinks: copy, hand off, return --------------------------------------------------------------------------
@@ -7136,6 +7498,22 @@ namespace SBKO::Knockout
                      g_domFaction ? std::format("0x{:08X}", g_domFaction->GetFormID()) : std::string("(DiaryOfMine.esm not loaded)"),
                      g_domTiedFaction ? std::format("0x{:08X}", g_domTiedFaction->GetFormID()) : std::string("(not found)"),
                      g_domBagFaction ? std::format("0x{:08X}", g_domBagFaction->GetFormID()) : std::string("(not found)"));
+        // ---- 2.2.2: DeD Defeat (Delectatio et Dominium) ----
+        {
+            const RE::TESFile* ded = dh ? dh->LookupModByName(kDedPlugin) : nullptr;
+            g_dedLoaded            = ded && ded->GetCompileIndex() != 0xFF;
+            g_dedHoldPackage       = g_dedLoaded ? LookupIn<RE::TESPackage>(dh, kDedHoldPackageLocal, kDedPlugin) : nullptr;
+            auto* src              = g_dedLoaded ? SKSE::GetModCallbackEventSource() : nullptr;
+            if (src) src->AddEventSink(&g_dedSink);
+            if (!g_dedLoaded)
+                logger::info("[KO] DeD Defeat: {} not loaded - no rule", kDedPlugin);
+            else
+                logger::info("[KO] DeD Defeat: {} loaded - anyone it holds DOWN is DeD's: SBKO never knocks her out and lets go if it "
+                             "held her (signals: its DeD_Downed / DeD_Recovered events {}; its hold package {})",
+                             kDedPlugin, src ? "heard" : "NOT heard (no SKSE mod-callback source)",
+                             g_dedHoldPackage ? std::format("DeD_DownedHoldPackage 0x{:08X}", g_dedHoldPackage->GetFormID())
+                                              : std::string("NOT found (an older DeD_Framework.esp?) - events only"));
+        }
         logger::info("[KO] heal wake: bHealWake {} - the first real heal wakes her STRAIGHT UP (U2b: no bleedout window)",
                      Settings::Get().healWake ? 1 : 0);
         logger::info("[KO] external wake (U2b): another mod clearing an unconscious NPC's flag (Diary of Mine's menu Wake) does NOT wake "
@@ -7558,7 +7936,7 @@ namespace SBKO::Knockout
     std::string ConsoleHelp()
     {
         static constexpr const char* kLines[] = {
-            "SimpleBleedoutKO 2.2.0 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
+            "SimpleBleedoutKO 2.2.2 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
             "console; the detail is in this log):",
             "  sbko status            - everything SBKO knows about her (reads only - changes nothing)",
             "  sbkos                  - the same as 'sbko status' with no word to type (the fallback if 'sbko <word>' is not understood)",
@@ -8220,6 +8598,14 @@ namespace SBKO::Knockout
             for (const auto& [id, p] : g_pendingConscious) add(id);
             for (const auto& [id, r] : g_released) add(id);
             for (const auto& [id, c] : g_chokeLoose) add(id);   // u7a (U7)
+            {   // 2.2.1: the waiting followers (record 'WAIT') - g_waitMtx inside g_mtx (the allowed order)
+                std::scoped_lock lkw(g_waitMtx);
+                for (const auto& [id, v] : g_waitSaved) add(id);
+            }
+            {   // 2.2.2: the people DeD Defeat holds down (record 'DEDH') - g_dedMtx inside g_mtx (the allowed order)
+                std::scoped_lock lkd(g_dedMtx);
+                for (const RE::FormID id : g_dedHeld) add(id);
+            }
             {   // m34: the marked actors (record 'MARK') - Marks' own lock inside g_mtx (the allowed order)
                 std::vector<RE::FormID> marked;
                 Marks::CollectIds(marked);
@@ -8487,6 +8873,35 @@ namespace SBKO::Knockout
             }
             if (!items.empty()) logger::info("[co-save] saved {} choke record(s) (record 'CHOK' v{})", items.size(), kChokeVersion);
         }
+        // 2.2.1: the waiting followers' own WaitingForPlayer values - 'WAIT' v1
+        if (!a_intf->OpenRecord(kWaitType, kWaitVersion)) {
+            logger::warn("[co-save] could not open the wait record - a knocked-out follower's own 'wait / follow' value is not saved");
+        } else {
+            std::vector<std::pair<RE::FormID, float>> items;
+            {
+                std::scoped_lock lkw(g_waitMtx);
+                items.assign(g_waitSaved.begin(), g_waitSaved.end());
+            }
+            a_intf->WriteRecordData(static_cast<std::uint32_t>(items.size()));
+            for (const auto& [id, v] : items) {
+                a_intf->WriteRecordData(id);
+                a_intf->WriteRecordData(v);
+            }
+            if (!items.empty()) logger::info("[co-save] saved {} waiting follower(s) (record 'WAIT' v{})", items.size(), kWaitVersion);
+        }
+        // 2.2.2: the people DeD Defeat holds down - 'DEDH' v1 (DeD keeps its own state in the same save)
+        if (!a_intf->OpenRecord(kDedType, kDedVersion)) {
+            logger::warn("[co-save] could not open the DeD record - after a load SBKO knows DeD's downs by its hold package only");
+        } else {
+            std::vector<RE::FormID> items;
+            if (g_dedLoaded) {   // no DeD on the load order = no notes kept
+                std::scoped_lock lkd(g_dedMtx);
+                items.assign(g_dedHeld.begin(), g_dedHeld.end());
+            }
+            a_intf->WriteRecordData(static_cast<std::uint32_t>(items.size()));
+            for (const RE::FormID id : items) a_intf->WriteRecordData(id);
+            if (!items.empty()) logger::info("[co-save] saved {} person(s) DeD Defeat holds down (record 'DEDH' v{})", items.size(), kDedVersion);
+        }
         Marks::Save(a_intf);   // m34: record 'MARK' v1 (the skin marks), last
         spdlog::default_logger()->flush();   // u2c P2: a save is a natural point to have the log on disk (no flush per line)
     }
@@ -8502,7 +8917,56 @@ namespace SBKO::Knockout
             float        seconds, hours;
         };
         std::vector<ChokeLoaded> chokes;   // u7a: 'CHOK' - applied after every record is read
+        std::vector<std::pair<RE::FormID, float>> waits;   // 2.2.1: 'WAIT' - applied after every record is read
+        std::vector<RE::FormID>                   deds;    // 2.2.2: 'DEDH' - applied after every record is read
         while (a_intf->GetNextRecordInfo(type, version, length)) {
+            if (type == kDedType) {   // 2.2.2
+                if (version != kDedVersion) {
+                    logger::warn("[co-save] DeD record version {} is not {} - discarded", version, kDedVersion);
+                    continue;
+                }
+                std::uint32_t n = 0;
+                if (a_intf->ReadRecordData(n) != sizeof n) continue;
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    RE::FormID raw = 0;
+                    if (a_intf->ReadRecordData(raw) != sizeof raw) {
+                        logger::warn("[co-save] the DeD record is cut after {} of {}", i, n);
+                        break;
+                    }
+                    std::string      how;
+                    const RE::FormID newId = ResolveSaved(a_intf, raw, lrefs, how);
+                    if (!newId) {
+                        logger::info("[co-save] DeD-held 0x{:08X} dropped: {}", raw, how);
+                        continue;
+                    }
+                    deds.push_back(newId);
+                }
+                continue;
+            }
+            if (type == kWaitType) {   // 2.2.1
+                if (version != kWaitVersion) {
+                    logger::warn("[co-save] wait record version {} is not {} - discarded", version, kWaitVersion);
+                    continue;
+                }
+                std::uint32_t n = 0;
+                if (a_intf->ReadRecordData(n) != sizeof n) continue;
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    RE::FormID raw = 0;
+                    float      v   = 0.0f;
+                    if (a_intf->ReadRecordData(raw) != sizeof raw || a_intf->ReadRecordData(v) != sizeof v) {
+                        logger::warn("[co-save] the wait record is cut after {} of {}", i, n);
+                        break;
+                    }
+                    std::string      how;
+                    const RE::FormID newId = ResolveSaved(a_intf, raw, lrefs, how);
+                    if (!newId) {
+                        logger::info("[co-save] waiting follower 0x{:08X} dropped: {}", raw, how);
+                        continue;
+                    }
+                    waits.emplace_back(newId, v);
+                }
+                continue;
+            }
             if (type == Marks::kRecordType) {   // m34: the skin marks ('LREF' came first - its names resolve FE ids)
                 Marks::Load(a_intf, version, [&](RE::FormID a_raw, std::string& a_how) { return ResolveSaved(a_intf, a_raw, lrefs, a_how); });
                 continue;
@@ -8738,6 +9202,20 @@ namespace SBKO::Knockout
             logger::info("[co-save] restored {} NPC(s), {} waiting for the load safety (record v{})", g_map.size(),
                          g_pendingConscious.size(), version);
         }
+        if (!waits.empty()) {   // 2.2.1: the waiting followers' own values (given back at their wake / the load safety)
+            std::scoped_lock lkw(g_waitMtx);
+            for (const auto& [id, v] : waits) g_waitSaved[id] = v;
+            logger::info("[co-save] restored {} waiting follower(s) (record 'WAIT' v{})", waits.size(), kWaitVersion);
+        }
+        if (!deds.empty() && !g_dedLoaded) {
+            logger::info("[co-save] {} note(s) of DeD Defeat's downs dropped - DeD_Framework.esp is not loaded", deds.size());
+        } else if (!deds.empty()) {   // 2.2.2: who DeD Defeat holds down in this save - each asked of DeD once she is in memory
+            std::scoped_lock lkd(g_dedMtx);
+            g_dedHeld.insert(deds.begin(), deds.end());
+            g_dedUnsure.insert(deds.begin(), deds.end());
+            logger::info("[co-save] restored {} person(s) DeD Defeat holds down (record 'DEDH' v{}) - each confirmed with DeD once she is "
+                         "in memory", deds.size(), kDedVersion);
+        }
         if (!chokes.empty()) {   // u7a (U7): the choke seconds onto their entries / the loose list
             std::scoped_lock lk(g_mtx);
             std::size_t      onEntry = 0, onReleased = 0, loose = 0, lost = 0;
@@ -8804,6 +9282,17 @@ namespace SBKO::Knockout
         {
             std::scoped_lock lk(g_watchMtx);   // u7a (U7)
             g_takeOverPending.clear();
+        }
+        {
+            std::scoped_lock lkw(g_waitMtx);   // 2.2.1: the old world's waiting followers (a loaded save brings its own 'WAIT')
+            g_waitSaved.clear();
+            g_waitGiving.clear();
+        }
+        {
+            std::scoped_lock lkd(g_dedMtx);   // 2.2.2: the old world's DeD downs (a loaded save brings its own 'DEDH')
+            g_dedHeld.clear();
+            g_dedUnsure.clear();
+            g_dedAsking.clear();
         }
         // U1: the old world's graphs keep our static graph sink (harmless: an id not in g_foot is ignored)
         std::scoped_lock lk(g_footMtx);

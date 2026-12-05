@@ -244,6 +244,24 @@ namespace SBKO::Helper
                                        RE::MakeFunctionArguments(AsInt(a_id), static_cast<std::int32_t>(a_notify ? 1 : 0)), kWhat);
     }
 
+    bool HoldFollowerWait(RE::FormID a_id, FloatReply a_reply)
+    {
+        return VmCall::StaticIfPresentThen(kScript, "HoldFollowerWait", RE::MakeFunctionArguments(AsInt(a_id)), kWhat,
+                                           FloatOf(std::move(a_reply)));
+    }
+
+    bool RestoreFollowerWait(RE::FormID a_id, float a_value)
+    {
+        return VmCall::StaticIfPresent(kScript, "RestoreFollowerWait", RE::MakeFunctionArguments(AsInt(a_id), static_cast<float>(a_value)),
+                                       kWhat);
+    }
+
+    bool DedIsDowned(RE::FormID a_id, FloatReply a_reply)
+    {
+        return VmCall::StaticIfPresentThen("SBKO_DeD", "IsDowned", RE::MakeFunctionArguments(AsInt(a_id)),
+                                           "SBKO cannot confirm DeD Defeat's downs after a load (it keeps its notes)", FloatOf(std::move(a_reply)));
+    }
+
     // ---- u7a ------------------------------------------------------------------------------------------------------------------
 
     // U4: no reply - the roll is FDC's (its own Papyrus thread, its own Trace lines)

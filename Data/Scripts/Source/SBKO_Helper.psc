@@ -1,5 +1,5 @@
 Scriptname SBKO_Helper Hidden
-{SimpleBleedoutKO 2.2.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
+{SimpleBleedoutKO 2.2.2 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
  The DLL watches bleedout and hits, keeps the timers and the state, and calls these globals with an Int FormID.
  No Utility.Wait anywhere: a wait inside the knock-out would let other scripts interleave with it.
  State = the RANK of SBKO_StateFaction (0x803): 10 knocked out, then 3 -> 2 -> 1 -> 0 while she comes to. Always a rank change,
@@ -265,14 +265,19 @@ EndFunction
 ; Also used, with aiFlags 8, to give back the deferred part once VRTouchEvents has woken her.
 ; A living NPC leaves SBKO with at least afWakeHealth (WakeHealth: fWakeHealthFraction of her max, never lowered, always above 0) -
 ; the DLL skips the engine's full refill, so without this she would be handed over at her held Health.
+; 2.2.2: aiFlags 16 = handed to DeD Defeat (Delectatio et Dominium), which holds her down in its own bleedout pose: NoBleedoutRecovery
+; and her Health are left to DeD's hold (a raised Health would stand her up there - DeD recovers a downed person above 30 %).
 Function LetGo(Int aiFormId, Float afSavedHealRate, Int aiPotionMask, Int aiFlags, Float afWakeHealth, Float afWakeFrac) Global
 	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
 	If akNpc == None
 		Return
 	EndIf
-	akNpc.SetNoBleedoutRecovery(false)                        ; always - nothing of SBKO's stays on after it lets go
-	If !akNpc.IsDead()
-		WakeHealth(akNpc, afWakeHealth, afWakeFrac)           ; never handed over at 1 % / below 0
+	Bool bDedHolds = ((aiFlags / 16) % 2) == 1
+	If !bDedHolds
+		akNpc.SetNoBleedoutRecovery(false)                    ; nothing of SBKO's stays on after it lets go
+		If !akNpc.IsDead()
+			WakeHealth(akNpc, afWakeHealth, afWakeFrac)       ; never handed over at 1 % / below 0
+		EndIf
 	EndIf
 	If ((aiFlags / 2) % 2) == 1 && akNpc.IsUnconscious()
 		akNpc.SetUnconscious(false)
@@ -469,6 +474,44 @@ Function KillFollower(Int aiFormId, Int aiNotify) Global
 		kBase.SetProtected(True)
 	EndIf
 	Debug.Trace("[SBKO] " + akNpc.GetDisplayName() + " could not die (a quest keeps her alive) - her essential / protected flags are back")
+EndFunction
+
+; 2.2.1 "knocked out = waiting": the game's follow package (FollowerPackageTemplate) follows only while WaitingForPlayer is 0, and it
+; carries a knocked-out follower through load doors - her ragdoll is torn from her actor. So the DLL sets a knocked-out FOLLOWER to
+; wait (1, as "Wait here" in dialogue). Returns her value BEFORE (the DLL has already saved its own reading); -1.0 = gone / dead.
+Float Function HoldFollowerWait(Int aiFormId) Global
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return -1.0
+	EndIf
+	If akNpc.IsDead()
+		Return -1.0
+	EndIf
+	Float fOld = akNpc.GetActorValue("WaitingForPlayer")
+	If fOld != 1.0
+		akNpc.SetActorValue("WaitingForPlayer", 1.0)
+		akNpc.EvaluatePackage()
+	EndIf
+	Return fOld
+EndFunction
+
+; 2.2.1: her own WaitingForPlayer back (once SBKO no longer holds her and she is up and near the player) - only while it is SBKO's 1:
+; anything that changed it meanwhile (her mod, the player's dialogue) wins.
+Function RestoreFollowerWait(Int aiFormId, Float afValue) Global
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return
+	EndIf
+	If akNpc.IsDead()
+		Return
+	EndIf
+	If afValue < 0.0
+		Return
+	EndIf
+	If akNpc.GetActorValue("WaitingForPlayer") == 1.0
+		akNpc.SetActorValue("WaitingForPlayer", afValue)
+		akNpc.EvaluatePackage()
+	EndIf
 EndFunction
 
 ; SBKO's mark ends without a wake - at a DEATH while held (rank 0), or a STALE mark (rank 10 on a conscious NPC SBKO has no record

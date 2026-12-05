@@ -1,5 +1,27 @@
 # SimpleBleedoutKO - changelog
 
+## 2.2.2
+
+**Knocked-out followers are no longer dragged through doors**
+- While a follower is knocked out she is set to wait (as with "Wait here"). The game's follow behaviour used to move her to you through
+  load doors while she lay ragdolled, which could leave her body behind - stuck in the floor, with an invisible "ghost" of her you could
+  talk to. She follows again once she is up and you are near; her own wait / follow choice is kept (and saved with the game).
+- New in `SBKO_Setting.ini` `[WhoGetsKnockedOut]`: `bKnockedOutFollowersWait` (default 1). Like any follower told to wait, she goes home
+  if you stay away about 3 game days. Nether's Follower Framework users: 0 (its own wait timer could dismiss her).
+
+**A knock-out waits until you are near**
+- Someone who drops outside the area you are in (you indoors and she outside, another interior, or her cell not loaded) keeps the
+  game's own bleedout until you come near; then she is knocked out. A ragdoll made where the game is not running physics could come
+  apart from its NPC.
+
+**DeD Defeat (Delectatio et Dominium) is respected**
+- Anyone DeD Defeat holds down is left to it: this mod never knocks them out, and lets go if it already had them - DeD's kneeling pose
+  and its hold on their health are left alone, and this mod's own changes come back after DeD lets them up. Before, the two mods fought
+  over the same NPC (a "ragdoll dance"). Not yet run in game together - please report.
+- New small script `SBKO_DeD` (used only while DeD_Framework.esp is loaded).
+
+2.2.1 was not released; its changes are part of 2.2.2.
+
 ## 2.2.0
 
 **A knock-out chance for followers and protected NPCs**

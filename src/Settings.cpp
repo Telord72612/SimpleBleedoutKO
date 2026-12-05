@@ -116,6 +116,7 @@ namespace SBKO::Settings
                                                           : v.deathChanceFollowers) = p;
                     }
                     else if (is("bLootKnockedOut"))      v.lootKnockedOut     = ParseBool(val);
+                    else if (is("bKnockedOutFollowersWait")) v.koFollowersWait = ParseBool(val);   // 2.2.1
                     else if (is("fWakeHealthFraction"))   v.wakeHealthFraction = AtLeast("fWakeHealthFraction", std::stof(val), 0.0f);
                     else if (is("iGraceChecks"))     v.graceChecks        = AtLeast("iGraceChecks", std::stoi(val), 0);
                     else if (is("fRecoverMinHours")) v.recoverMinHours    = AtLeast("fRecoverMinHours", std::stof(val), 0.0f);
@@ -462,6 +463,10 @@ namespace SBKO::Settings
                      v.wakeNarrationCooldown > 0.0f ? "after one SkyrimNet wake-up line, the next ones are NOT sent until this many real seconds "
                                                       "have passed (the on-screen line still shows)"
                                                     : "no cooldown (every SkyrimNet wake-up line is sent)");
+        logger::info("[ini] in effect: [WhoGetsKnockedOut] bKnockedOutFollowersWait = {} ({}) - {}", v.koFollowersWait ? 1 : 0,
+                     from("bKnockedOutFollowersWait"),
+                     v.koFollowersWait ? "a knocked-out follower waits (no door / catch-up carry); her own value back once she is up and near you"
+                                       : "off: a knocked-out follower keeps her follow state (the game may carry her through doors)");
         logger::info("[ini] in effect: [WhoGetsKnockedOut] fFollowerDeathChance = {:g} % ({}){}", v.deathChanceFollowers, from("fFollowerDeathChance"),
                      v.deathChanceFollowers > 0.0f
                          ? " - ONE death roll each time a follower drops, before the knock-out chance; a death = SBKO_Helper.KillFollower"

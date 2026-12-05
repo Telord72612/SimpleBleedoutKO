@@ -27,6 +27,11 @@ namespace SBKO::Settings
         float wakeNarrationCooldown = 0.0f; // fWakeNarrationCooldownSeconds - 2.2.0: REAL seconds after one SkyrimNet wake-up line
                                             //   (out loud or quiet) during which no other wake-up line is sent (the HUD line still shows).
                                             //   0 = no cooldown
+        bool  koFollowersWait    = true;    // bKnockedOutFollowersWait - 2.2.1: a knocked-out follower "waits" (WaitingForPlayer 1) so the
+                                            //   game and follower mods never carry her through doors; her own value back once she is up and
+                                            //   near the player. Like any waiting follower, the game dismisses her if left unloaded ~3 game days
+                                            //   (vanilla FollowerAliasScript OnUnload). 0 = off (e.g. Nether's Follower Framework: its own wait
+                                            //   timer could dismiss her)
         float deathChanceFollowers = 0.0f;  // fFollowerDeathChance - 2.2.0: the PERCENT chance a FOLLOWER who drops dies of her wounds: ONE
                                             //   roll per drop, BEFORE the knock-out chance (SBKO_Helper.KillFollower, no killer). The player's
                                             //   own bash / mace / Sleep knock-outs never roll it. 0 = never (no roll)
