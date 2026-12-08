@@ -4539,7 +4539,9 @@ namespace SBKO::Knockout
                                        std::string* a_whyOut = nullptr)
         {
             const auto& cfg   = Settings::Get();
-            const bool  known = a_source == "VRTouchEvents.choke" || a_source == "console.choke";
+            // LOCAL TEST BUILD (not upstream): also accept To the Yield's duel loser and Crimson Spellbook's Grasp choke.
+            const bool  known = a_source == "VRTouchEvents.choke" || a_source == "console.choke" || a_source == "ToTheYield.duel" ||
+                               a_source == "CrimsonSpellbook.grasp";
             std::string why;
             if (!cfg.takeOver)
                 why = "bTakeOver 0";
@@ -4560,7 +4562,7 @@ namespace SBKO::Knockout
             else if (const char* cr = ChildOrRider(a_target))
                 why = cr;
             else if (!known)
-                why = std::format("unknown source '{}' (known: VRTouchEvents.choke)", a_source);
+                why = std::format("unknown source '{}' (known: VRTouchEvents.choke, ToTheYield.duel, CrimsonSpellbook.grasp)", a_source);
             else {
                 TakenKind kind = TakenKind::kNone;
                 if (const char* t = TakenBy(a_target, kind)) why = std::format("taken by another mod ({})", t);
