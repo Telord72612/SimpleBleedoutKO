@@ -4454,6 +4454,7 @@ namespace SBKO::Knockout
             std::string        why, already, koExtra;
             bool               knocked = false;
             bool               alreadyChoke = false;   // m34: a second TakeOver on her choke knock-out (its mark is renewed)
+            bool               takenDuel = false;      // LOCAL TEST BUILD test3: ToTheYield.duel - a hit knock-out, no choke mark
             std::vector<Call>  calls;
             {
                 std::scoped_lock lk(g_mtx);
@@ -4489,12 +4490,23 @@ namespace SBKO::Knockout
                         g_woken.erase(t.target);
                         Entry* const e = it != g_map.end() ? &it->second : &g_map[t.target];
                         e->who         = who;
-                        koExtra        = StartKnockOutU(*e, t.target, potions, foll, ess, guardSever, bleeding, true, calls, kSleepChoked);
+                        // LOCAL TEST BUILD (not upstream): a duel loser (To the Yield) was beaten, not choked by the player - mark 0
+                        // ("her injuries") so the prompts do not give her a memory of the player's hand on her throat. Still quiet:
+                        // To the Yield narrates the knock-out itself.
+                        const bool duel = t.source == "ToTheYield.duel";
+                        koExtra        = StartKnockOutU(*e, t.target, potions, foll, ess, guardSever, bleeding, true, calls,
+                                                        duel ? 0 : kSleepChoked);
+                        if (duel)
+                            for (auto& c : calls)
+                                if (c.kind == Call::Kind::kKnockOutU) c.quiet = true;
                         e->hitKO        = true;   // after StartKnockOutU (its ResetEpisode clears these): held at her Health, no FDC roll
                         e->hitPct       = pct;
-                        e->cls          = kClsChoke;
-                        e->chokeSeconds = secs;
-                        e->chokeHours   = hours;
+                        // LOCAL TEST BUILD test3: a duel loser is a HIT knock-out, not a choke - no choke class (no choke status /
+                        // choke seconds / released-choke carry-over) and, below, no choke hand mark
+                        e->cls          = duel ? 0 : kClsChoke;
+                        e->chokeSeconds = duel ? 0.0f : secs;
+                        e->chokeHours   = duel ? 0.0f : hours;
+                        takenDuel       = duel;
                         SyncCount();
                         knocked = true;
                     }
@@ -4504,11 +4516,11 @@ namespace SBKO::Knockout
             const std::string from = std::format("{} (by {}, choke held {:.1f} s){}", t.source, ActorText(ag, t.aggressor), secs,
                                                  t.test ? std::format(" [console test '{}': the TakeOver native's own path]", t.test) : std::string());
             if (knocked)
-                logger::info("[KO] {} TAKEN OVER FROM {} - CHOKED UNCONSCIOUS - KnockOutU dispatched ({}){}; held at her Health ({}; a hit-class "
+                logger::info("[KO] {} TAKEN OVER FROM {} - {} - KnockOutU dispatched ({}){}; held at her Health ({}; a hit-class "
                              "knock-out - no {}% cap); Follower Death Chance roll: {}; SBKO_SleepFaction rank 3 (choked) {}; quiet (VRTE's passout "
                              "line speaks); wakes ONLY on a real heal or the timer ({:.0f}-{:.0f} game h) - DoM's Wake = too injured; no wake until it "
                              "replies",
-                             who, from,
+                             who, from, takenDuel ? "DUEL LOSER, a HIT knock-out (test3: not choked, no choke mark, SBKO_SleepFaction rank 0)" : "CHOKED UNCONSCIOUS",
                              bleeding ? "she was in bleedout: unconscious first, then Paralysis + shove"
                                       : "Paralysis + shove, then unconscious: VRTE's own order, under the grip",
                              koExtra, Pct1(pct), std::lround(cfg.unconsciousHealthFraction * 100.0f),
@@ -4521,7 +4533,7 @@ namespace SBKO::Knockout
             Run(calls);
             // m34 (build 3): the choke hand mark - she passed out (the take-over fires at VRTE's passout); a second TakeOver on a choke
             // knock-out SBKO already holds brings the larger seconds (the mark keeps the stronger step / the longer life)
-            if (knocked || alreadyChoke) Marks::OnChoke(t.target, secs, true, "VRTE's take-over at the passout");
+            if ((knocked && !takenDuel) || alreadyChoke) Marks::OnChoke(t.target, secs, true, "VRTE's take-over at the passout");
             return { knocked, knocked ? std::string("taken over (choked) - SBKO holds her") : !already.empty() ? already : "not knocked out: " + why };
         }
 
@@ -4539,7 +4551,9 @@ namespace SBKO::Knockout
                                        std::string* a_whyOut = nullptr)
         {
             const auto& cfg   = Settings::Get();
-            const bool  known = a_source == "VRTouchEvents.choke" || a_source == "console.choke";
+            // LOCAL TEST BUILD (not upstream): also accept To the Yield's duel loser and Crimson Spellbook's Grasp choke.
+            const bool  known = a_source == "VRTouchEvents.choke" || a_source == "console.choke" || a_source == "ToTheYield.duel" ||
+                               a_source == "CrimsonSpellbook.grasp";
             std::string why;
             if (!cfg.takeOver)
                 why = "bTakeOver 0";
@@ -4560,7 +4574,7 @@ namespace SBKO::Knockout
             else if (const char* cr = ChildOrRider(a_target))
                 why = cr;
             else if (!known)
-                why = std::format("unknown source '{}' (known: VRTouchEvents.choke)", a_source);
+                why = std::format("unknown source '{}' (known: VRTouchEvents.choke, ToTheYield.duel, CrimsonSpellbook.grasp)", a_source);
             else {
                 TakenKind kind = TakenKind::kNone;
                 if (const char* t = TakenBy(a_target, kind)) why = std::format("taken by another mod ({})", t);
