@@ -4489,7 +4489,15 @@ namespace SBKO::Knockout
                         g_woken.erase(t.target);
                         Entry* const e = it != g_map.end() ? &it->second : &g_map[t.target];
                         e->who         = who;
-                        koExtra        = StartKnockOutU(*e, t.target, potions, foll, ess, guardSever, bleeding, true, calls, kSleepChoked);
+                        // LOCAL TEST BUILD (not upstream): a duel loser (To the Yield) was beaten, not choked by the player - mark 0
+                        // ("her injuries") so the prompts do not give her a memory of the player's hand on her throat. Still quiet:
+                        // To the Yield narrates the knock-out itself.
+                        const bool duel = t.source == "ToTheYield.duel";
+                        koExtra        = StartKnockOutU(*e, t.target, potions, foll, ess, guardSever, bleeding, true, calls,
+                                                        duel ? 0 : kSleepChoked);
+                        if (duel)
+                            for (auto& c : calls)
+                                if (c.kind == Call::Kind::kKnockOutU) c.quiet = true;
                         e->hitKO        = true;   // after StartKnockOutU (its ResetEpisode clears these): held at her Health, no FDC roll
                         e->hitPct       = pct;
                         e->cls          = kClsChoke;
