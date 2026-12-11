@@ -234,12 +234,18 @@
 //   package = DeD_DownedHoldPackage): SBKO never knocks her out, and lets go if it held her - unconscious + Paralysis off now,
 //   NoBleedoutRecovery + her Health left to DeD (LetGo flag 16), HealRate / potions / SeverActions given back when DeD lets her up
 //   (the released watch, as for VRTE). WaitBackPass also waits while another mod holds her or she is bleeding out.
+// 2.3.0: the knock-out API (ApiVersion 2) - SBKO_API.KnockOut(target, aggressor, source, type, hours, marks, narrateKO, narrateWake),
+//   WakeUp(target, source), GetKOType(target); types bleedout / combat / choke / sleep (SBKO's own knock-out kinds) and dead / dead_all
+//   (KillBy - a quest that keeps her alive still wins). SBKO's two SKSE mod events for EVERY knock-out: SBKO_KnockedOut ("kind|source",
+//   1 / 0 = it did not happen + why) and SBKO_WokeUp ("reason|source", 1 awake: heal / timer / woken / api / load, 0 lost: died / taken /
+//   gone). The API's options ride on the entry (co-saved 'APIK'); NarrateKnockOut is the new knock-out line; the wake line obeys the
+//   caller's choice. Console: sbko api <type> [hours] [ko0-2] [wake0-2] [nomarks] | sbko api wake | sbko api type.
 // NOTE: the v10 mod's Papyrus user log is `Logs/Script/User/SimpleBleedoutKO.N.log` - a different folder from this
 // DLL's `SKSE/SimpleBleedoutKO.log`, no clash.
 
 namespace
 {
-    constexpr REL::Version kVersion{ 2, 2, 2 };
+    constexpr REL::Version kVersion{ 2, 3, 0 };
 
     // "SE 1.5.97.0" / "AE 1.6.1170.0" / "VR 1.4.15.0" - the runtime this DLL was loaded into (REL::Module).
     std::string RuntimeName()
@@ -250,7 +256,7 @@ namespace
 
     std::string Banner()
     {
-        return std::format("SimpleBleedoutKO 2.2.2 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
+        return std::format("SimpleBleedoutKO 2.3.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
                            "heal / timer wake, combat-end heal guard, bash / mace knock-out, knock-out roll for ordinary NPCs + chance for followers / protected, the Sleep "
                            "spell, woken-to-talk narration, Injury Engine skin marks, SBKO_API; console 'sbko help' / 'sbkos' / 'sbkou' / 'sbkot'",
                            RuntimeName());
@@ -321,6 +327,7 @@ namespace
                 logger::info("kDataLoaded - registering the console command, reading the ini, starting the knockout");
                 SBKO::TestCmd::Register();
                 SBKO::Settings::Load();
+                SBKO::Settings::PageStart();   // 2.3.0: the SkyrimNet page over the ini files (when SkyrimNet is there)
                 SBKO::RefillGuard::Install();   // u2e: after the ini (iCombatEndRefill); once - kDataLoaded comes once
                 SBKO::Knockout::AcquirePlanck();   // u6 fix 1 (F5): after the ini (bHeadHit), before the hit sink is registered
                 SBKO::Marks::Install();            // m34: after the ini, BEFORE Knockout registers its sinks (they ask Marks::On())
@@ -361,7 +368,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
     logger::info("==================================================");
     logger::info("{}", Banner());
-    logger::info("runtime {} {} - build 2.2.2",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
+    logger::info("runtime {} {} - build 2.3.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
                  REL::Module::get().version().string());
     if (!kept.empty()) logger::info("{}", kept);
     logger::info("==================================================");

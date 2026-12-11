@@ -55,6 +55,12 @@ namespace SBKO::Knockout
     // u7a (U7): the SBKO_API natives' work (Api.cpp). Called on a Papyrus thread (or the console's, for the tests): reads, SBKO's held
     // set (g_watchMtx), a log line, TaskRelay - NEVER the knockout mutex, never a VM call.
     bool ApiTakeOver(RE::Actor* a_target, RE::Actor* a_aggressor, std::string_view a_source, float a_seconds);
+    // 2.3.0: the knock-out API (SBKO_API.KnockOut / WakeUp / GetKOType) and its console test (sbko api ...)
+    bool        ApiKnockOut(RE::Actor* a_target, RE::Actor* a_aggressor, std::string_view a_source, std::string_view a_type, float a_hours,
+                            bool a_marks, std::int32_t a_narrateKO, std::int32_t a_narrateWake);
+    bool        ApiWakeUp(RE::Actor* a_target, std::string_view a_source);
+    std::string ApiGetKOType(RE::Actor* a_target);
+    std::string ConsoleApi(RE::Actor* a_actor, const std::vector<std::string>& a_opts);
     bool ApiHolds(RE::Actor* a_target);
     void ApiChokeReleased(RE::Actor* a_victim, float a_seconds, const char* a_from);
 

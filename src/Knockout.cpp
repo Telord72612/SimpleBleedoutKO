@@ -252,6 +252,7 @@
 // =====================================================================================================================
 namespace SBKO::Knockout
 {
+    void OnSettingsSwapped(const Settings::Values& a_old);   // 2.3.0 (below): what a changed SkyrimNet page re-applies
     std::atomic<std::uint64_t> g_logLines{ 0 };   // u2c P1: bumped by the counting sink main.cpp adds to the logger
 
     namespace
@@ -287,6 +288,9 @@ namespace SBKO::Knockout
         constexpr std::uint32_t kWaitVersion = 1;
         // 2.2.2: the people DeD Defeat holds down (its own DeD_Downed events) - its OWN record. count u32, then per item: id u32
         constexpr std::uint32_t kDedType    = 'DEDH';
+        // 2.3.0: an API knock-out's options - count u32, then per item: id u32, type u8, narrateWake i8, marks u8, source (u16 length + bytes)
+        constexpr std::uint32_t kApiKType    = 'APIK';
+        constexpr std::uint32_t kApiKVersion = 1;
         constexpr std::uint32_t kDedVersion = 1;
         // 2.2.2: Delectatio et Dominium's DeD Defeat (DeDDowned.dll + DeDService.dll; light plugin DeD_Framework.esp, v0.6.4):
         // DeD_DownedHoldPackage = the AI package it holds a downed person with (through PapyrusUtil)
@@ -484,6 +488,16 @@ namespace SBKO::Knockout
             float         chokeHours   = 0.0f;   // U7: the game hour that value was recorded (co-saved with it)
             bool          wokeByPlayer = false;  // M2: a Sleep-spell sleeper the player woke with Diary of Mine's Wake - her wake is narrated
                                                  // "woken by <player>" (not saved: a wake in flight across a save narrates the old way)
+            // 2.3.0 SBKO_API.KnockOut: who asked (empty = SBKO's own knock-out), the kind asked for (ApiType), how SkyrimNet is told at the
+            // knock-out / the wake (-1 = SBKO's own settings, 0 off, 1 out loud, 2 quiet), its own marks; co-saved ('APIK', not the
+            // knock-out line - it is said once, at the knock-out). wakeCode = the wake event's reason when not the timer / a heal.
+            std::string   apiSource;
+            std::uint8_t  apiType      = 0;
+            std::int8_t   narrateKO    = -1;
+            std::int8_t   narrateWake  = -1;
+            bool          apiMarks     = true;
+            RE::FormID    apiAggressor = 0;
+            const char*   wakeCode     = nullptr;
         };
 
         // u7a (U7): the entry's knock-out class (Entry::cls - the u8 STAT v4 has always saved; 0 = every older kind)
@@ -635,6 +649,8 @@ namespace SBKO::Knockout
         // g_takeOverPending (g_watchMtx): accepted by the TakeOver native, the task has not knocked her out yet -> Holds() says yes, a second
         // TakeOver says "already pending" (its seconds kept if larger). Erased by the task AFTER SyncCount put her in g_watch (no gap).
         std::unordered_map<RE::FormID, float> g_takeOverPending;
+        std::unordered_set<RE::FormID>                g_apiPending;     // 2.3.0 (g_watchMtx): a KnockOut accepted, its task not run yet
+        std::unordered_map<RE::FormID, std::string>   g_apiWakeQueue;   // 2.3.0 (g_watchMtx): WakeUp asks, done at a settled moment
         // g_chokeLoose (g_mtx; co-saved in 'CHOK'): a choke the player let go of with NO take-over (before the passout, or SBKO declined) - the
         // seconds held + the game hour, for build 3's (lighter) neck mark. One per NPC (a new release replaces it); dropped at her death.
         struct ChokeLoose
@@ -836,6 +852,7 @@ namespace SBKO::Knockout
         // Rebuilt by SyncCount() under g_mtx; the sink only tests membership under g_watchMtx (lock order g_mtx -> g_watchMtx).
         std::mutex                     g_watchMtx;
         std::unordered_set<RE::FormID> g_watch;
+        std::unordered_map<RE::FormID, const char*> g_watchKind;   // 2.3.0 (g_watchMtx): the kind of every held knock-out (GetKOType)
         std::atomic<std::size_t>       g_watchCount{ 0 };
         // u6f: the Sleep-spell SLEEPERS SBKO holds (sleepMark >= 1, ENTERING / UNCONSCIOUS) - the hit / activate sinks' early-out. Rebuilt
         // by SyncCount with g_watch (same lock, g_watchMtx); count 0 = the sinks return after one atomic load.
@@ -1381,16 +1398,78 @@ namespace SBKO::Knockout
             return std::uniform_real_distribution<float>(cfg.recoverMinHours, cfg.recoverMaxHours)(g_rng);
         }
 
+        // ==== 2.3.0: the knock-out API's kinds and SBKO's two events =====================================================================
+        enum ApiType : std::uint8_t
+        {
+            kApiNone = 0, kApiBleedout = 1, kApiCombat = 2, kApiChoke = 3, kApiSleep = 4, kApiDead = 5, kApiDeadAll = 6
+        };
+
+        std::uint8_t ParseApiType(std::string_view a_s)
+        {
+            std::string s(a_s);
+            for (auto& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (s == "bleedout") return kApiBleedout;
+            if (s == "combat") return kApiCombat;
+            if (s == "choke") return kApiChoke;
+            if (s == "sleep") return kApiSleep;
+            if (s == "dead") return kApiDead;
+            if (s == "dead_all") return kApiDeadAll;
+            return kApiNone;
+        }
+
+        const char* ApiTypeName(std::uint8_t a_t)
+        {
+            switch (a_t) {
+                case kApiBleedout: return "bleedout";
+                case kApiCombat: return "combat";
+                case kApiChoke: return "choke";
+                case kApiSleep: return "sleep";
+                case kApiDead: return "dead";
+                case kApiDeadAll: return "dead_all";
+                default: return "unknown";
+            }
+        }
+
+        // the kind of THIS knock-out (an API knock-out keeps the kind it asked for; SBKO's own read from its marks)
+        const char* KindOf(const Entry& e)
+        {
+            if (e.apiType) return ApiTypeName(e.apiType);
+            if (e.cls == kClsChoke) return "choke";
+            if (e.sleepMark > 0) return "sleep";
+            if (e.hitKO) return "combat";
+            return "bleedout";
+        }
+
+        std::string SourceOf(const Entry& e) { return e.apiSource.empty() ? std::string("SimpleBleedoutKO") : e.apiSource; }
+
+        // SBKO's two events for listening mods (SKSE mod events: Papyrus RegisterForModEvent, or a C++ ModCallbackEvent sink); sender = the NPC.
+        //   SBKO_KnockedOut  strArg "<kind>|<source>[|<why>]"  numArg 1 = she is knocked out (or killed: dead / dead_all), 0 = it did NOT happen
+        //   SBKO_WokeUp      strArg "<reason>|<source>"       numArg 1 = awake and free (heal / timer / woken / api / load),
+        //                                                     0 = SBKO lost her (died / taken / gone)
+        // Task context (main thread), no lock of ours held (SKSE hands the event to every registered script and sink).
+        void SendSbkoEvent(RE::FormID a_id, const char* a_name, const std::string& a_str, float a_num)
+        {
+            auto* src = SKSE::GetModCallbackEventSource();
+            logger::info("[api] event {} on 0x{:08X} ('{}', {:g}){}", a_name, a_id, a_str, a_num, src ? "" : " - NOT sent (no SKSE mod-event source)");
+            if (!src) return;
+            SKSE::ModCallbackEvent ev{ a_name, a_str.c_str(), a_num, RE::TESForm::LookupByID(a_id) };
+            src->SendEvent(&ev);
+        }
+
         // caller holds g_mtx. U1: also rebuilds the HELD set the magic-effect sink tests (everything but COMING_TO).
         void SyncCount()
         {
             g_handled.store(g_map.size());
             std::scoped_lock lk(g_watchMtx);
             g_watch.clear();
+            g_watchKind.clear();   // 2.3.0
             g_sleepWatch.clear();
             g_fdcWatch.clear();
             for (const auto& [id, e] : g_map) {
-                if (e.state != State::kComingTo) g_watch.insert(id);
+                if (e.state != State::kComingTo) {
+                    g_watch.insert(id);
+                    g_watchKind[id] = KindOf(e);   // 2.3.0
+                }
                 if (e.sleepMark > 0 && (e.state == State::kEntering || e.state == State::kUnconscious)) g_sleepWatch.insert(id);   // u6f
                 // u7a (U4): a BLEEDOUT knock-out SBKO holds unconscious (FDC rolled once at it) - a hit / sleep / choke one never re-rolls
                 if (e.state == State::kUnconscious && e.unc && !e.hitKO && e.sleepMark == 0 && e.cls == 0 && !e.releasing) g_fdcWatch.insert(id);
@@ -1434,6 +1513,12 @@ namespace SBKO::Knockout
         }
 
         // u7a (U7): accepted by TakeOver, not knocked out yet (any thread)
+        bool ApiPending(RE::FormID a_id)   // 2.3.0
+        {
+            std::scoped_lock lk(g_watchMtx);
+            return g_apiPending.contains(a_id);
+        }
+
         bool TakeOverPending(RE::FormID a_id)
         {
             std::scoped_lock lk(g_watchMtx);
@@ -1588,6 +1673,8 @@ namespace SBKO::Knockout
                                // knock-out and the coming-to's end (the SkyrimNet wake prompt's marker); u7a: 3 = choked (VRTE's take-over)
                 // ---- u7a ----
                 kWokenNarrate, // M2: NarrateWoken(id, kind = rank, mode = narrate, notify, SkyrimNet present) - the player woke her
+                // ---- 2.3.0 ----
+                kEvent,        // SBKO's event: flags 1 = SBKO_KnockedOut, 2 = SBKO_WokeUp; reason = strArg; rank = numArg (0 / 1)
                 kCount         // (the number of kinds - the PERF line's table size)
             };
             Kind          kind;
@@ -1653,6 +1740,7 @@ namespace SBKO::Knockout
                 case Call::Kind::kClearMark:    return "ClearMark";
                 case Call::Kind::kSleepMark:    return "SetSleepMark";
                 case Call::Kind::kWokenNarrate: return "NarrateWoken";
+                case Call::Kind::kEvent:        return "Event";
                 case Call::Kind::kCount:        break;
             }
             return "?";
@@ -1827,9 +1915,12 @@ namespace SBKO::Knockout
                         });
                         if (!sent) {
                             koFailed.insert(id);
+                            std::string apiFail;   // 2.3.0
                             {
                                 std::scoped_lock lk(g_mtx);
                                 if (auto it = g_map.find(id); it != g_map.end() && it->second.serial == serial) {
+                                    if (!it->second.apiSource.empty())
+                                        apiFail = std::format("{}|{}", KindOf(it->second), it->second.apiSource);
                                     g_map.erase(it);
                                     SyncCount();
                                 }
@@ -1841,6 +1932,8 @@ namespace SBKO::Knockout
                             else
                                 logger::warn("[KO] {} KnockOutU (hit knock-out) was NOT dispatched - nothing was done to her; the "
                                              "next qualifying hit after the next check tries again", c.who);
+                            if (!apiFail.empty())
+                                SendSbkoEvent(id, "SBKO_KnockedOut", apiFail + "|KnockOutU was not dispatched (an older SBKO_Helper.pex?)", 0.0f);
                         }
                         break;
                     }
@@ -1954,6 +2047,7 @@ namespace SBKO::Knockout
                                                               it->second.state == State::kComingTo) {
                                     Entry& e       = it->second;
                                     e.state        = e.leftoverWake ? State::kWindow : State::kUnconscious;
+                                    e.wakeCode     = nullptr;   // 2.3.0
                                     e.awaitingWake = false;
                                     e.comingToRank = 0;
                                     e.stageSeconds = 0.0f;
@@ -2084,6 +2178,9 @@ namespace SBKO::Knockout
                                          sent ? "dispatched" : "NOT dispatched (an older SBKO_Helper.pex?)");
                         break;
                     }
+                    case Call::Kind::kEvent:   // 2.3.0
+                        SendSbkoEvent(c.id, c.flags == 1 ? "SBKO_KnockedOut" : "SBKO_WokeUp", c.reason, static_cast<float>(c.rank));
+                        break;
                     case Call::Kind::kCount:
                         break;
                 }
@@ -2123,6 +2220,13 @@ namespace SBKO::Knockout
             e.serial          = ++g_serial;
             e.episode         = e.serial;
             e.cls             = 0;
+            e.apiSource.clear();   // 2.3.0
+            e.apiType         = 0;
+            e.narrateKO       = -1;
+            e.narrateWake     = -1;
+            e.apiMarks        = true;
+            e.apiAggressor    = 0;
+            e.wakeCode        = nullptr;
             e.recoverHours    = RollHours();
             e.dispatchHours   = HoursNow();
             e.koHours         = e.dispatchHours;   // refined to the reply's moment in OnKnockOutUReply
@@ -2352,6 +2456,7 @@ namespace SBKO::Knockout
         {
             const std::string trigger = e.sleepWakeTrigger.empty() ? std::string("a hit or a talk") : e.sleepWakeTrigger;
             e.sleepWakePending        = false;
+            e.wakeCode                = "woken";   // 2.3.0: the wake event's reason
             logger::info("[KO] {} SLEEP WAKE ({}): she was only asleep (the Sleep spell) -> FinishWake: she gets up, coming to", e.who,
                          trigger);
             BeginStraightWake(e, a_id, std::format("woken from the Sleep spell's sleep ({})", trigger), a_cppPct, kNarrateHeal, false,
@@ -3166,6 +3271,10 @@ namespace SBKO::Knockout
             const bool  follWait = a && cfg.koFollowersWait && IsFollower(a);
             const float waitNow  = follWait ? a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWaitingForPlayer) : -1.0f;
             bool        holdWait = false, waitFresh = false;
+            const char*  evKind = nullptr;   // 2.3.0: the event after the knock-out landed
+            std::string  evSource, apiFail;
+            std::int32_t narrKO = -1;
+            RE::FormID   narrBy = 0;
             {
                 std::scoped_lock lk(g_mtx);
                 auto             it = g_map.find(a_id);
@@ -3178,6 +3287,7 @@ namespace SBKO::Knockout
                     choke     = e.cls == kClsChoke;
                     chokeSecs = e.chokeSeconds;
                     if (a_ok && std::fabs(a_value + 1.0f) < 0.001f) {   // ONLY -1.0 = declined / gone (-2.0 is a value)
+                        if (!e.apiSource.empty()) apiFail = std::format("{}|{}", KindOf(e), e.apiSource);   // 2.3.0
                         GiveBackOthers(e, a_id, calls);                  // a PotionsOff / Guard that already landed
                         g_map.erase(it);
                         SyncCount();
@@ -3195,6 +3305,10 @@ namespace SBKO::Knockout
                         saved           = e.savedHealRate;
                         hours           = e.recoverHours;
                         outcome         = Outcome::kUnc;
+                        evKind          = KindOf(e);   // 2.3.0
+                        evSource        = SourceOf(e);
+                        narrKO          = e.narrateKO;
+                        narrBy          = e.apiAggressor;
                         if (e.healPending && cfg.healWake && !taken) {
                             BeginHealWake(e, a_id, "a heal landed while she was being knocked out", cpp, calls);
                             SyncCount();
@@ -3249,6 +3363,16 @@ namespace SBKO::Knockout
                                  "is NOT set to wait", who);
                 } else if (!waitFresh)
                     logger::info("[KO] {} is a follower SBKO already set to wait (a re-adoption) - her saved own value is kept", who);
+            }
+            if (outcome == Outcome::kUnc && evKind) {   // 2.3.0: SBKO's event for listening mods, then the API's own knock-out line
+                SendSbkoEvent(a_id, "SBKO_KnockedOut", std::format("{}|{}", evKind, evSource), 1.0f);
+                if (narrKO > 0 && Helper::SkyrimNetPresent()) {
+                    const bool sent = Helper::NarrateKnockOut(a_id, narrBy, evKind, narrKO);
+                    logger::info("[api] {} NarrateKnockOut({}, {} = {}) {}", who, evKind, narrKO, narrKO == 2 ? "quiet" : "out loud",
+                                 sent ? "dispatched" : "NOT dispatched (an older SBKO_Helper.pex?)");
+                }
+            } else if (outcome == Outcome::kDropped && !apiFail.empty()) {
+                SendSbkoEvent(a_id, "SBKO_KnockedOut", apiFail + "|the game refused it (she is gone or dead)", 0.0f);
             }
             switch (outcome) {
                 case Outcome::kLate:
@@ -3391,6 +3515,8 @@ namespace SBKO::Knockout
         {
             std::string who = std::format("0x{:08X}", a_id);
             const char* what = nullptr;
+            std::string lostSource;   // 2.3.0
+            bool        lostHeld = false;
             {
                 std::scoped_lock lk(g_mtx);
                 if (a_serial == 0) {
@@ -3402,6 +3528,8 @@ namespace SBKO::Knockout
                     Entry&          e    = it->second;
                     const TakenKind kind = static_cast<TakenKind>(e.releaseKind);
                     who                  = e.who;
+                    lostSource           = SourceOf(e);   // 2.3.0
+                    lostHeld             = true;
                     if (kind == TakenKind::kBag) {
                         // EVERY bag LetGo leaves the belt: the wake runs again when she is loaded, still unconscious
                         // and out of the sack
@@ -3436,6 +3564,7 @@ namespace SBKO::Knockout
                 }
             }
             if (what) logger::info("[KO] {} LetGo done - {}", who, what);
+            if (lostHeld) SendSbkoEvent(a_id, "SBKO_WokeUp", std::format("taken|{}", lostSource), 0.0f);   // 2.3.0
         }
 
         // 2.2.0 [Waking] fWakeNarrationAsEvent (0-1): how THIS wake line goes to SkyrimNet - 1 = out loud (DirectNarration: nearby NPCs react),
@@ -3480,6 +3609,9 @@ namespace SBKO::Knockout
             std::string who;
             bool        unc  = false;
             bool        wokeByPlayer = false;   // u7a (M2)
+            const char*  wakeCode = nullptr;   // 2.3.0
+            std::string  evSource;
+            std::int32_t ovr = -1;             // the API's own wake narration (-1 = SBKO's settings)
             {
                 std::scoped_lock lk(g_mtx);
                 auto             it = g_map.find(a_id);
@@ -3491,6 +3623,9 @@ namespace SBKO::Knockout
                 who                     = it->second.who;
                 unc                     = it->second.unc;
                 if (unc) it->second.potionMask = -1;   // U1: FinishWake gave them back
+                wakeCode = it->second.wakeCode;
+                evSource = SourceOf(it->second);
+                ovr      = it->second.narrateWake;
             }
             logger::info("[KO] {} {} finished (coming to: stage {})", who,
                          !unc ? "WakeUp" : "FinishWake", kRankComingTo);
@@ -3501,23 +3636,26 @@ namespace SBKO::Knockout
             }
             const bool notify = Settings::Get().notify;
             if (a_narrate > 0) {   // M1c: a timer wake - narrated after the wake, so she is already up when it is told
-                const std::int32_t mode = Helper::SkyrimNetPresent() ? WakeNarrationMode() : 0;   // 2.2.0: out loud or quiet
+                const std::int32_t mode = !Helper::SkyrimNetPresent() ? 0 : ovr >= 0 ? ovr : WakeNarrationMode();   // 2.2.0 / 2.3.0 the API's choice
                 const bool         sent = Helper::NarrateWake(a_id, a_narrate, notify, mode < 0 ? 0 : mode);
                 logger::info("[KO] {} NarrateWake(hours {}, notify {}, narrate {} = {}) {}", who, a_narrate, notify ? 1 : 0, mode,
                              NarrateModeName(mode), sent ? "dispatched" : "NOT dispatched");
-            } else if (a_narrate == kNarrateHeal && wokeByPlayer && Settings::Get().wokenNarration) {
+            } else if (a_narrate == kNarrateHeal && wokeByPlayer && Settings::Get().wokenNarration && ovr != 0) {
                 // u7a (M2): the player woke this Sleep-spell sleeper with Diary of Mine's Wake - "<player> has just woken <NPC> from a deep
                 // sleep." (she answers the player), instead of "<NPC> wakes up from a deep sleep."
                 const bool narrate = Helper::SkyrimNetPresent();
-                const bool sent    = Helper::NarrateWoken(a_id, kWokenSpell, 1, notify, narrate);
+                const bool sent    = Helper::NarrateWoken(a_id, kWokenSpell, ovr == 2 ? 2 : 1, notify, narrate);   // 2.3.0
                 logger::info("[KO] {} NarrateWoken(kind {} = a Sleep-spell sleeper woken by the player, notify {}, narrate {}) {}", who, kWokenSpell,
                              notify ? 1 : 0, narrate ? 1 : 0, sent ? "dispatched" : "NOT dispatched");
             } else if (a_narrate == kNarrateHeal) {
-                const std::int32_t mode = Helper::SkyrimNetPresent() ? WakeNarrationMode() : 0;   // 2.2.0: out loud or quiet
+                const std::int32_t mode = !Helper::SkyrimNetPresent() ? 0 : ovr >= 0 ? ovr : WakeNarrationMode();   // 2.2.0 / 2.3.0 the API's choice
                 const bool         sent = Helper::NarrateHealWake(a_id, notify, mode < 0 ? 0 : mode);
                 logger::info("[KO] {} NarrateHealWake(notify {}, narrate {} = {}) {}", who, notify ? 1 : 0, mode, NarrateModeName(mode),
                              sent ? "dispatched" : "NOT dispatched");
             }
+            // 2.3.0: SBKO's wake event - she is up and free
+            const char* why = wakeCode ? wakeCode : a_narrate > 0 ? "timer" : a_narrate == kNarrateHeal ? "heal" : "other";
+            SendSbkoEvent(a_id, "SBKO_WokeUp", std::format("{}|{}", why, evSource), 1.0f);
         }
 
         // ---- relayed sink work -----------------------------------------------------------------------------------------
@@ -3592,6 +3730,13 @@ namespace SBKO::Knockout
                     }
                 } else {
                     GiveBackOthers(it->second, a_id, calls);
+                    if (it->second.state == State::kEntering)   // 2.3.0: the knock-out never landed
+                        calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = a_id, .rank = 0,
+                                              .reason = std::format("{}|{}|she died before the knock-out landed", KindOf(it->second),
+                                                                    SourceOf(it->second)), .flags = 1 });
+                    else if (it->second.state != State::kComingTo || it->second.awaitingWake)   // SBKO lost her (a wake in flight too)
+                        calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = a_id, .rank = 0,
+                                              .reason = std::format("died|{}", SourceOf(it->second)), .flags = 2 });
                     g_map.erase(it);
                     SyncCount();
                 }
@@ -4495,6 +4640,7 @@ namespace SBKO::Knockout
                         e->cls          = kClsChoke;
                         e->chokeSeconds = secs;
                         e->chokeHours   = hours;
+                        e->apiSource    = t.source;   // 2.3.0: SBKO's events name the caller ("VRTouchEvents.choke"); kind = choke (cls)
                         SyncCount();
                         knocked = true;
                     }
@@ -4523,6 +4669,290 @@ namespace SBKO::Knockout
             // knock-out SBKO already holds brings the larger seconds (the mark keeps the stronger step / the longer life)
             if (knocked || alreadyChoke) Marks::OnChoke(t.target, secs, true, "VRTE's take-over at the passout");
             return { knocked, knocked ? std::string("taken over (choked) - SBKO holds her") : !already.empty() ? already : "not knocked out: " + why };
+        }
+
+        // =============================================================================================================================
+        // 2.3.0 THE KNOCK-OUT API (SBKO_API.KnockOut / WakeUp / GetKOType, Api.cpp). The natives decide on reads (no g_mtx, no VM call),
+        // answer at once and relay the work to a task; the SBKO_KnockedOut / SBKO_WokeUp events confirm what happened.
+        // =============================================================================================================================
+        struct ApiKoCopy
+        {
+            RE::FormID    target    = 0;
+            RE::FormID    aggressor = 0;
+            std::string   source;
+            std::uint8_t  type      = kApiNone;
+            float         hours     = 0.0f;
+            bool          marks     = true;
+            std::int8_t   narrateKO = -1, narrateWake = -1;
+            std::uint32_t gen       = 0;
+        };
+
+        void ApiRefused(RE::FormID a_id, std::uint8_t a_type, const std::string& a_source, const std::string& a_why)
+        {
+            logger::info("[api] KnockOut {} ({}, from {}) - NOT done: {}", a_id ? std::format("0x{:08X}", a_id) : std::string("None"),
+                         ApiTypeName(a_type), a_source, a_why);
+            if (a_id) SendSbkoEvent(a_id, "SBKO_KnockedOut", std::format("{}|{}|{}", ApiTypeName(a_type), a_source, a_why), 0.0f);
+        }
+
+        void OnApiKillReply(RE::FormID a_id, bool a_ok, float a_v, std::uint8_t a_type, const std::string& a_source)
+        {
+            const char* kind = ApiTypeName(a_type);
+            if (!a_ok)
+                ApiRefused(a_id, a_type, a_source, "KillBy gave no answer (an older SBKO_Helper.pex?)");
+            else if (a_v >= 0.5f) {
+                logger::info("[api] 0x{:08X} KILLED ({}, from {})", a_id, kind, a_source);
+                SendSbkoEvent(a_id, "SBKO_KnockedOut", std::format("{}|{}", kind, a_source), 1.0f);
+            } else
+                ApiRefused(a_id, a_type, a_source, a_v < -0.5f ? "she was gone or already dead" : "she survived (a quest keeps her alive)");
+        }
+
+        void ApiKill(const ApiKoCopy& t, RE::Actor* a_actor)
+        {
+            if (t.type == kApiDead && IsProtectedOrEssential(a_actor)) {
+                ApiRefused(t.target, t.type, t.source, "essential / protected - 'dead' kills ordinary NPCs only ('dead_all' kills them too)");
+                return;
+            }
+            const RE::FormID   id   = t.target;
+            const std::uint8_t type = t.type;
+            const std::string  src  = t.source;
+            if (!Helper::KillBy(id, t.aggressor, type == kApiDeadAll, [id, type, src](bool a_ok, float a_v) {
+                    TaskRelay::Add([id, type, src, a_ok, a_v] { OnApiKillReply(id, a_ok, a_v, type, src); });
+                })) {
+                ApiRefused(id, type, src, "KillBy was not dispatched (an older SBKO_Helper.pex?)");
+                return;
+            }
+            logger::info("[api] {} KillBy dispatched ({}, from {}, killer {})", Who(a_actor, id), ApiTypeName(type), src,
+                         t.aggressor ? std::format("0x{:08X}", t.aggressor) : std::string("nobody - no crime"));
+        }
+
+        void OnApiKnockOutTask(const ApiKoCopy& t)
+        {
+            struct PendingEnd   // the reservation ends when this task does (after SyncCount - Holds() never sees a gap)
+            {
+                RE::FormID id;
+                ~PendingEnd()
+                {
+                    std::scoped_lock lk(g_watchMtx);
+                    g_apiPending.erase(id);
+                }
+            } pendingEnd{ t.target };
+            const auto& cfg = Settings::Get();
+            if (t.gen != g_generation.load() || !g_gameReady.load()) {
+                ApiRefused(t.target, t.type, t.source, "a game load came between");
+                return;
+            }
+            auto* a = RE::TESForm::LookupByID<RE::Actor>(t.target);
+            if (!a || a->IsPlayerRef()) {
+                ApiRefused(t.target, t.type, t.source, "no such NPC any more");
+                return;
+            }
+            if (sbko::IsDeadNow(a)) {
+                ApiRefused(t.target, t.type, t.source, "she is dead");
+                return;
+            }
+            if (t.type == kApiDead || t.type == kApiDeadAll) {
+                ApiKill(t, a);
+                return;
+            }
+            const std::string who = Who(a, t.target);
+            float             cur = 0.0f, mx = 0.0f;
+            const float       pct        = HealthFractionMax(a, &cur, &mx);
+            const bool        has3D      = a->Get3D() != nullptr;
+            const bool        bleeding   = IsBleedingOut(a);
+            const bool        foll       = IsFollower(a);
+            TakenKind         takenKind  = TakenKind::kNone;
+            const char*       taken      = TakenBy(a, takenKind);
+            const std::int32_t potions   = cfg.potionsOff ? PotionSpellsOn(a) : 0;
+            const bool        guardSever = cfg.severActionsGuard && g_severLoaded && Helper::SeverPresent();   // asks the VM - never under g_mtx
+            const std::string ess        = EssFlags(a);
+            const float       chokeSecs  = t.marks ? cfg.chokePassoutSeconds : 0.0f;
+            std::string       why, koExtra;
+            bool              knocked = false;
+            std::vector<Call> calls;
+            {
+                std::scoped_lock lk(g_mtx);
+                if (!has3D)
+                    why = "she has no 3D (unloaded)";
+                else if (taken)
+                    why = std::format("taken by another mod ({})", taken);
+                else if (const auto it0 = g_map.find(t.target); it0 != g_map.end() && it0->second.releasing)
+                    why = "SBKO is letting her go to another mod";
+                else if (it0 != g_map.end() && it0->second.state != State::kComingTo)
+                    why = std::format("already knocked out by SBKO ({})", StateName(it0->second.state));
+                else {
+                    g_declined.erase(t.target);   // the caller decided - SBKO's own lists give way (as the take-over)
+                    g_pendingConscious.erase(t.target);
+                    g_adoptCandidates.erase(t.target);
+                    g_adoptAtLoad.erase(t.target);
+                    g_woken.erase(t.target);
+                    if (t.type == kApiChoke) {
+                        g_chokeLoose.erase(t.target);
+                        g_chokeLooseCount.store(g_chokeLoose.size());
+                    }
+                    const auto         it   = g_map.find(t.target);
+                    Entry* const       e    = it != g_map.end() ? &it->second : &g_map[t.target];
+                    const std::int32_t mark = t.type == kApiChoke ? kSleepChoked : t.type == kApiSleep ? kSleepUnseen : 0;
+                    e->who                  = who;
+                    koExtra = StartKnockOutU(*e, t.target, potions, foll, ess, guardSever, bleeding, t.type != kApiBleedout, calls, mark);
+                    if (t.type != kApiBleedout) {   // after StartKnockOutU (its ResetEpisode clears these): held at her Health, no FDC roll
+                        e->hitKO  = true;
+                        e->hitPct = pct;
+                    }
+                    if (t.type == kApiSleep) e->sleepMark = kSleepUnseen;
+                    if (t.type == kApiChoke) {
+                        e->cls          = kClsChoke;
+                        e->chokeSeconds = chokeSecs;
+                        e->chokeHours   = HoursNow();
+                    }
+                    if (t.hours > 0.0f) e->recoverHours = t.hours;
+                    e->apiSource    = t.source;
+                    e->apiType      = t.type;
+                    e->narrateKO    = t.narrateKO;
+                    e->narrateWake  = t.narrateWake;
+                    e->apiMarks     = t.marks;
+                    e->apiAggressor = t.aggressor;
+                    SyncCount();
+                    knocked = true;
+                }
+            }
+            if (!knocked) {
+                ApiRefused(t.target, t.type, t.source, why);
+                return;
+            }
+            logger::info("[api] {} KNOCK-OUT FROM {} ({}) - KnockOutU dispatched (HP {}); wakes on a heal or in {}; narration: knock-out {}, wake {}; "
+                         "marks {}{}",
+                         who, t.source, ApiTypeName(t.type), Pct1(pct),
+                         t.hours > 0.0f ? std::format("{:.2f} game h (the caller's)", t.hours)
+                                        : std::format("{:.0f}-{:.0f} game h (SBKO's roll)", cfg.recoverMinHours, cfg.recoverMaxHours),
+                         t.narrateKO, t.narrateWake, t.marks ? "on" : "off", koExtra);
+            Run(calls);
+            if (t.type == kApiChoke && t.marks) Marks::OnChoke(t.target, chokeSecs, true, "SBKO_API.KnockOut (choke)");
+        }
+
+        // 2.3.0 the API wake: tried at once and at the end of every check until it lands. true = done (woken now, or nothing left
+        // to do: awake / dead / let go - those send their own events), false = not yet (her knock-out has not landed, or a call of SBKO's
+        // is running). The SkyrimNet line is the timer's ("wakes up after N hours"), never "healed". Task context, no lock held.
+        bool ApiWakeTry(RE::FormID a_id, const std::string& a_source)
+        {
+            if (!g_gameReady.load()) return false;
+            auto*             a   = RE::TESForm::LookupByID<RE::Actor>(a_id);
+            const float       pct = a ? HealthFractionMax(a) : kNoRead;
+            std::string       who, why;
+            bool              done = true;
+            std::vector<Call> calls;
+            {
+                std::scoped_lock lk(g_mtx);
+                const auto       it = g_map.find(a_id);
+                if (it == g_map.end() || it->second.state == State::kComingTo)
+                    why = "SBKO does not hold her (awake, dead or let go)";
+                else if (it->second.releasing)
+                    why = "SBKO is letting her go to another mod";
+                else if (it->second.state == State::kEntering || it->second.holdInFlight || it->second.healthInFlight || it->second.awaitingWake) {
+                    why  = "not yet (her knock-out is landing, or a call of SBKO's is running) - tried again at the next check";
+                    done = false;
+                } else {
+                    Entry&             e     = it->second;
+                    const std::int32_t hours = (std::max)(1, static_cast<std::int32_t>(std::lround(HoursNow() - e.koHours)));
+                    who                      = e.who;
+                    e.wakeCode               = "api";
+                    BeginStraightWake(e, a_id, std::format("woken by {} (SBKO_API.WakeUp)", a_source), pct, hours, false, calls);
+                    SyncCount();
+                }
+            }
+            if (!why.empty()) {
+                logger::info("[api] WakeUp 0x{:08X} from {} - {}", a_id, a_source, why);
+                return done;
+            }
+            logger::info("[api] {} WAKE-UP FROM {} (SBKO_API.WakeUp) - FinishWake dispatched", who, a_source);
+            Run(calls);
+            return true;
+        }
+
+        // the end of every check, no lock of ours held: the WakeUp asks that were not done yet
+        void ApiWakePass()
+        {
+            std::vector<std::pair<RE::FormID, std::string>> asks;
+            {
+                std::scoped_lock lk(g_watchMtx);
+                if (g_apiWakeQueue.empty()) return;
+                asks.assign(g_apiWakeQueue.begin(), g_apiWakeQueue.end());
+            }
+            for (const auto& [id, src] : asks) {
+                if (!ApiWakeTry(id, src)) continue;
+                std::scoped_lock lk(g_watchMtx);
+                g_apiWakeQueue.erase(id);
+            }
+        }
+
+        // the KnockOut native's decision (a Papyrus thread, or the console's): reads + g_watchMtx only - never g_mtx, never a VM call
+        bool ApiKnockOutDecide(RE::Actor* a_target, RE::Actor* a_aggressor, std::string_view a_source, std::string_view a_type, float a_hours,
+                               bool a_marks, std::int32_t a_nKO, std::int32_t a_nWake, std::string* a_whyOut)
+        {
+            const std::uint8_t type = ParseApiType(a_type);
+            const std::string  src  = a_source.empty() ? std::string("unnamed mod") : std::string(a_source);
+            const RE::FormID   id   = a_target ? a_target->GetFormID() : 0;
+            std::string        why;
+            if (!type)
+                why = std::format("unknown type '{}' (bleedout, combat, choke, sleep, dead, dead_all)", a_type);
+            else if (!g_gameReady.load())
+                why = "no game is ready (a load is running)";
+            else if (const int hp = Helper::PresentCached(); hp != 1)
+                why = hp < 0 ? "SBKO's first check after the load has not run yet" : "SBKO_Helper.pex is missing";
+            else if (!a_target)
+                why = "no actor (None)";
+            else if (a_target->IsPlayerRef())
+                why = "that is the player";
+            else if (sbko::IsDeadNow(a_target))
+                why = "she is dead";
+            else if (!a_target->Get3D())
+                why = "she is not loaded (no 3D)";
+            else if (!IsNPC(a_target))
+                why = "not an NPC (no ActorTypeNPC - a creature)";
+            else if (const char* cr = ChildOrRider(a_target))
+                why = cr;
+            else if (IsGhost(a_target))   // the guards of SBKO's own hit / sleep paths
+                why = "a ghost";
+            else if (a_target->IsCommandedActor())
+                why = "a summoned / commanded actor";
+            else if (const auto* st = a_target->AsActorState();
+                     st && (st->GetLifeState() == RE::ACTOR_LIFE_STATE::kReanimate || st->GetLifeState() == RE::ACTOR_LIFE_STATE::kRecycle))
+                why = "not a living NPC (reanimated)";
+            else if (type != kApiDead && type != kApiDeadAll && st && st->IsUnconscious() && !Watched(id))
+                why = "already unconscious by another mod's hand";
+            else if (g_brawlFaction && a_target->GetFactionRank(g_brawlFaction, false) >= 0)
+                why = "in a brawl";
+            else if (type != kApiDead && type != kApiDeadAll && (Watched(id) || TakeOverPending(id) || ApiPending(id)))
+                why = "already knocked out by SBKO";
+            else if (type == kApiDead && IsProtectedOrEssential(a_target))
+                why = "essential / protected - 'dead' kills ordinary NPCs only ('dead_all' kills them too)";
+            else if (a_nKO < -1 || a_nKO > 2 || a_nWake < -1 || a_nWake > 2)
+                why = "a narration value outside -1..2";
+            else {
+                TakenKind kind = TakenKind::kNone;
+                if (const char* t = TakenBy(a_target, kind)) why = std::format("taken by another mod ({})", t);
+            }
+            if (why.empty() && type != kApiDead && type != kApiDeadAll) {   // reserved until its task ran (Holds() says True)
+                std::scoped_lock lk(g_watchMtx);
+                if (!g_apiPending.insert(id).second) why = "a KnockOut for her is already on its way";
+            }
+            if (!why.empty()) {
+                if (a_whyOut) *a_whyOut = why;
+                const std::string w = why;
+                TaskRelay::Add([id, type, src, w] { ApiRefused(id, type, src, w); });   // the event, from the main thread
+                return false;
+            }
+            const ApiKoCopy t{ .target      = id,
+                               .aggressor   = a_aggressor ? a_aggressor->GetFormID() : 0,
+                               .source      = src,
+                               .type        = type,
+                               .hours       = a_hours,
+                               .marks       = a_marks,
+                               .narrateKO   = static_cast<std::int8_t>(a_nKO),
+                               .narrateWake = static_cast<std::int8_t>(a_nWake),
+                               .gen         = g_generation.load() };
+            logger::info("[api] KnockOut {} ({}) from {} accepted - on the next frame", Who(a_target, id), ApiTypeName(type), src);
+            TaskRelay::Add([t] { OnApiKnockOutTask(t); });
+            return true;
         }
 
         enum class TakeOverVerdict : std::uint8_t
@@ -6030,6 +6460,9 @@ namespace SBKO::Knockout
                         if (!a && goneNow(id)) {
                             logger::info("[KO] LOAD SAFETY: {} ({}) is a created NPC whose form is gone after the load - the game deleted "
                                          "her; dropped", e.who, StateName(e.state));
+                            if (e.state != State::kComingTo || e.awaitingWake)   // 2.3.0 (a woken one had her event)
+                                calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = id, .rank = 0,
+                                                      .reason = std::format("gone|{}", SourceOf(e)), .flags = 2 });
                             it = g_map.erase(it);
                             ++gone;
                             continue;
@@ -6069,6 +6502,8 @@ namespace SBKO::Knockout
                             }
                             ++woke;
                         }
+                        calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = id, .rank = 1,   // 2.3.0: made conscious by the load safety
+                                              .reason = std::format("load|{}", SourceOf(e)), .flags = 2 });
                         it = g_map.erase(it);
                     }
                     logger::info("[KO] LOAD SAFETY done: {} made conscious, {} waiting until loaded, {} coming to (her clock runs on), "
@@ -6243,6 +6678,13 @@ namespace SBKO::Knockout
                                      e.who, StateName(e.state), (e.potionMask > 0 || e.severExcluded) ? "; potions / SeverActions back" : "");
                         calls.push_back(Call{ .kind = Call::Kind::kClearMark, .id = id, .rank = 0, .who = e.who });   // u2c fix 4
                         GiveBackOthers(e, id, calls);
+                        if (e.state == State::kEntering)   // 2.3.0
+                            calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = id, .rank = 0,
+                                                  .reason = std::format("{}|{}|she died before the knock-out landed", KindOf(e), SourceOf(e)),
+                                                  .flags = 1 });
+                        else if (e.state != State::kComingTo || e.awaitingWake)   // a wake in flight too
+                            calls.push_back(Call{ .kind = Call::Kind::kEvent, .id = id, .rank = 0,
+                                                  .reason = std::format("died|{}", SourceOf(e)), .flags = 2 });
                         it = g_map.erase(it);
                         continue;
                     }
@@ -6672,6 +7114,15 @@ namespace SBKO::Knockout
             Marks::Tick(loaded);
             WaitBackPass();   // 2.2.1: the ONE place a waiting follower gets her own WaitingForPlayer back (no lock held)
             DedAskPass();     // 2.2.2: unconfirmed notes of DeD's downs are asked of DeD (no lock held)
+            ApiWakePass();    // 2.3.0: WakeUp asks waiting for a settled moment (no lock held)
+            {   // 2.3.0: the SkyrimNet settings page, read again every few seconds of play (a change works at once)
+                static auto s_lastPage = std::chrono::steady_clock::now();
+                const auto  now        = std::chrono::steady_clock::now();
+                if (now - s_lastPage >= std::chrono::seconds(5)) {
+                    s_lastPage = now;
+                    if (const auto* old = Settings::PageRefresh("a check")) OnSettingsSwapped(*old);
+                }
+            }
         }
 
         // ---- event sinks: copy, hand off, return --------------------------------------------------------------------------
@@ -7684,8 +8135,20 @@ namespace SBKO::Knockout
         g_deathRolled.clear();
     }
 
+    // 2.3.0: a changed SkyrimNet page - what the new snapshot needs pushed into the game (everything else is read where it is used)
+    void OnSettingsSwapped(const Settings::Values& a_old)
+    {
+        const auto& now = Settings::Get();
+        if (a_old.essentialRegenBonus != now.essentialRegenBonus) ApplyRegenSetting("the SkyrimNet page");
+        if (a_old.sleep != now.sleep) {
+            g_sleepOn.store(now.sleep && !g_sleepMgefs.empty());
+            logger::info("[settings] the Sleep spell {} (the SkyrimNet page)", g_sleepOn.load() ? "ON" : "OFF");
+        }
+    }
+
     void OnGameReady(bool a_postLoad)
     {
+        if (const auto* old = Settings::PageRefresh(a_postLoad ? "a save load" : "a new game")) OnSettingsSwapped(*old);   // 2.3.0
         ApplyRegenSetting(a_postLoad ? "kPostLoadGame" : "kNewGame");   // u2d: game settings are not saved - set again after every load
         std::size_t n = 0;
         {
@@ -7936,7 +8399,7 @@ namespace SBKO::Knockout
     std::string ConsoleHelp()
     {
         static constexpr const char* kLines[] = {
-            "SimpleBleedoutKO 2.2.2 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
+            "SimpleBleedoutKO 2.3.0 console tests. Click an NPC in the console, then type ONE of these (each prints one line in the "
             "console; the detail is in this log):",
             "  sbko status            - everything SBKO knows about her (reads only - changes nothing)",
             "  sbkos                  - the same as 'sbko status' with no word to type (the fallback if 'sbko <word>' is not understood)",
@@ -8417,7 +8880,76 @@ namespace SBKO::Knockout
     {
         if (!a_target) return false;
         const RE::FormID id = a_target->GetFormID();
-        return Watched(id) || TakeOverPending(id);
+        return Watched(id) || TakeOverPending(id) || ApiPending(id);
+    }
+
+    // ---- 2.3.0: the knock-out API's natives' work (Api.cpp) ---------------------------------------------------------------------------
+    bool ApiKnockOut(RE::Actor* a_target, RE::Actor* a_aggressor, std::string_view a_source, std::string_view a_type, float a_hours, bool a_marks,
+                     std::int32_t a_narrateKO, std::int32_t a_narrateWake)
+    {
+        return ApiKnockOutDecide(a_target, a_aggressor, a_source, a_type, a_hours, a_marks, a_narrateKO, a_narrateWake, nullptr);
+    }
+
+    bool ApiWakeUp(RE::Actor* a_target, std::string_view a_source)
+    {
+        if (!a_target || !g_gameReady.load()) return false;
+        const RE::FormID id = a_target->GetFormID();
+        if (!Watched(id)) return false;
+        const std::string src = a_source.empty() ? std::string("unnamed mod") : std::string(a_source);
+        {
+            std::scoped_lock lk(g_watchMtx);
+            g_apiWakeQueue[id] = src;   // kept until a settled moment (ApiWakePass at every check)
+        }
+        TaskRelay::Add([id, src] {   // tried at once too
+            if (!ApiWakeTry(id, src)) return;
+            std::scoped_lock lk(g_watchMtx);
+            g_apiWakeQueue.erase(id);
+        });
+        return true;
+    }
+
+    std::string ApiGetKOType(RE::Actor* a_target)
+    {
+        if (!a_target) return {};
+        std::scoped_lock lk(g_watchMtx);
+        const auto it = g_watchKind.find(a_target->GetFormID());
+        return it != g_watchKind.end() && it->second ? std::string(it->second) : std::string();
+    }
+
+    // sbko api <type> [hours] [ko0|ko1|ko2] [wake0|wake1|wake2] [nomarks]  |  sbko api wake  |  sbko api type   (the player = the aggressor)
+    std::string ConsoleApi(RE::Actor* a_actor, const std::vector<std::string>& a_opts)
+    {
+        if (!a_actor) return "sbko api: no NPC selected";
+        const std::string who = Who(a_actor, a_actor->GetFormID());
+        if (!a_opts.empty() && a_opts[0] == "wake")
+            return std::format("sbko api wake: {} -> {}", who, ApiWakeUp(a_actor, "console.api") ? "accepted (watch for SBKO_WokeUp)" : "NOT held by SBKO");
+        if (!a_opts.empty() && a_opts[0] == "type") {
+            const std::string k = ApiGetKOType(a_actor);
+            return std::format("sbko api type: {} -> {}", who, k.empty() ? std::string("\"\" (not knocked out by SBKO)") : k);
+        }
+        std::string  type = a_opts.empty() ? std::string("bleedout") : a_opts[0];
+        float        hours = 0.0f;
+        std::int32_t nKO = 1, nWake = 1;
+        bool         marks = true;
+        for (std::size_t i = 1; i < a_opts.size(); ++i) {
+            const std::string& o = a_opts[i];
+            if (o == "nomarks") marks = false;
+            else if (o.size() == 3 && o.rfind("ko", 0) == 0 && o[2] >= '0' && o[2] <= '2') nKO = o[2] - '0';
+            else if (o.size() == 5 && o.rfind("wake", 0) == 0 && o[4] >= '0' && o[4] <= '2') nWake = o[4] - '0';
+            else {
+                try {
+                    std::size_t used = 0;
+                    const float v    = std::stof(o, &used);
+                    if (used != o.size() || v < 0.0f || v > 48.0f) throw std::invalid_argument("range");
+                    hours = v;
+                } catch (...) {
+                    return std::format("sbko api: '{}' is not hours (0-48), ko0-2, wake0-2 or nomarks - nothing done", o);
+                }
+            }
+        }
+        std::string why;
+        const bool ok = ApiKnockOutDecide(a_actor, RE::PlayerCharacter::GetSingleton(), "console.api", type, hours, marks, nKO, nWake, &why);
+        return std::format("sbko api {}: {} -> {}", type, who, ok ? "accepted (watch for SBKO_KnockedOut in the log)" : "REFUSED: " + why);
     }
 
     void ApiChokeReleased(RE::Actor* a_victim, float a_seconds, const char* a_from)
@@ -8873,6 +9405,26 @@ namespace SBKO::Knockout
             }
             if (!items.empty()) logger::info("[co-save] saved {} choke record(s) (record 'CHOK' v{})", items.size(), kChokeVersion);
         }
+        // 2.3.0: the API knock-outs' own options - 'APIK' v1 (inside g_mtx, as 'CHOK')
+        if (!a_intf->OpenRecord(kApiKType, kApiKVersion)) {
+            logger::warn("[co-save] could not open the API record - an API knock-out's wake narration / marks / source fall back to SBKO's own");
+        } else {
+            std::uint32_t n = 0;
+            for (const auto& [id, e] : g_map)
+                if (!e.apiSource.empty()) ++n;
+            a_intf->WriteRecordData(n);
+            for (const auto& [id, e] : g_map) {
+                if (e.apiSource.empty()) continue;
+                a_intf->WriteRecordData(id);
+                a_intf->WriteRecordData(e.apiType);
+                a_intf->WriteRecordData(e.narrateWake);
+                a_intf->WriteRecordData(static_cast<std::uint8_t>(e.apiMarks ? 1 : 0));
+                const std::uint16_t len = static_cast<std::uint16_t>((std::min)(e.apiSource.size(), std::size_t{ 255 }));
+                a_intf->WriteRecordData(len);
+                if (len) a_intf->WriteRecordData(e.apiSource.data(), len);
+            }
+            if (n) logger::info("[co-save] saved {} API knock-out(s) (record 'APIK' v{})", n, kApiKVersion);
+        }
         // 2.2.1: the waiting followers' own WaitingForPlayer values - 'WAIT' v1
         if (!a_intf->OpenRecord(kWaitType, kWaitVersion)) {
             logger::warn("[co-save] could not open the wait record - a knocked-out follower's own 'wait / follow' value is not saved");
@@ -8919,7 +9471,49 @@ namespace SBKO::Knockout
         std::vector<ChokeLoaded> chokes;   // u7a: 'CHOK' - applied after every record is read
         std::vector<std::pair<RE::FormID, float>> waits;   // 2.2.1: 'WAIT' - applied after every record is read
         std::vector<RE::FormID>                   deds;    // 2.2.2: 'DEDH' - applied after every record is read
+        struct ApiKLoaded
+        {
+            RE::FormID   id;
+            std::uint8_t type;
+            std::int8_t  narrateWake;
+            bool         marks;
+            std::string  source;
+        };
+        std::vector<ApiKLoaded> apiks;   // 2.3.0: 'APIK' - applied onto the restored entries after every record is read
         while (a_intf->GetNextRecordInfo(type, version, length)) {
+            if (type == kApiKType) {   // 2.3.0
+                if (version != kApiKVersion) {
+                    logger::warn("[co-save] API record version {} is not {} - discarded", version, kApiKVersion);
+                    continue;
+                }
+                std::uint32_t n = 0;
+                if (a_intf->ReadRecordData(n) != sizeof n) continue;
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    RE::FormID    raw = 0;
+                    std::uint8_t  t = 0, mk = 1;
+                    std::int8_t   nw = -1;
+                    std::uint16_t len = 0;
+                    if (a_intf->ReadRecordData(raw) != sizeof raw || a_intf->ReadRecordData(t) != sizeof t ||
+                        a_intf->ReadRecordData(nw) != sizeof nw || a_intf->ReadRecordData(mk) != sizeof mk ||
+                        a_intf->ReadRecordData(len) != sizeof len || len > 255) {
+                        logger::warn("[co-save] the API record is cut after {} of {}", i, n);
+                        break;
+                    }
+                    std::string src(len, '\0');
+                    if (len && a_intf->ReadRecordData(src.data(), len) != len) {
+                        logger::warn("[co-save] the API record is cut after {} of {}", i, n);
+                        break;
+                    }
+                    std::string      how;
+                    const RE::FormID newId = ResolveSaved(a_intf, raw, lrefs, how);
+                    if (!newId) {
+                        logger::info("[co-save] API knock-out 0x{:08X} dropped: {}", raw, how);
+                        continue;
+                    }
+                    apiks.push_back({ newId, t, nw, mk != 0, std::move(src) });
+                }
+                continue;
+            }
             if (type == kDedType) {   // 2.2.2
                 if (version != kDedVersion) {
                     logger::warn("[co-save] DeD record version {} is not {} - discarded", version, kDedVersion);
@@ -9207,6 +9801,21 @@ namespace SBKO::Knockout
             for (const auto& [id, v] : waits) g_waitSaved[id] = v;
             logger::info("[co-save] restored {} waiting follower(s) (record 'WAIT' v{})", waits.size(), kWaitVersion);
         }
+        if (!apiks.empty()) {   // 2.3.0: onto the entries 'STAT' restored
+            std::scoped_lock lk(g_mtx);
+            std::size_t      on = 0;
+            for (const auto& k : apiks) {
+                const auto it = g_map.find(k.id);
+                if (it == g_map.end()) continue;
+                it->second.apiType     = k.type;
+                it->second.narrateWake = k.narrateWake;
+                it->second.apiMarks    = k.marks;
+                it->second.apiSource   = k.source;
+                ++on;
+            }
+            SyncCount();
+            logger::info("[co-save] restored {} of {} API knock-out(s) (record 'APIK' v{})", on, apiks.size(), kApiKVersion);
+        }
         if (!deds.empty() && !g_dedLoaded) {
             logger::info("[co-save] {} note(s) of DeD Defeat's downs dropped - DeD_Framework.esp is not loaded", deds.size());
         } else if (!deds.empty()) {   // 2.2.2: who DeD Defeat holds down in this save - each asked of DeD once she is in memory
@@ -9293,6 +9902,11 @@ namespace SBKO::Knockout
             g_dedHeld.clear();
             g_dedUnsure.clear();
             g_dedAsking.clear();
+        }
+        {
+            std::scoped_lock lkw(g_watchMtx);   // 2.3.0: the old world's API asks
+            g_apiPending.clear();
+            g_apiWakeQueue.clear();
         }
         // U1: the old world's graphs keep our static graph sink (harmless: an id not in g_foot is ignored)
         std::scoped_lock lk(g_footMtx);

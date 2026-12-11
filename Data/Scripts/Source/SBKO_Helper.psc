@@ -1,5 +1,5 @@
 Scriptname SBKO_Helper Hidden
-{SimpleBleedoutKO 2.2.2 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
+{SimpleBleedoutKO 2.3.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
  The DLL watches bleedout and hits, keeps the timers and the state, and calls these globals with an Int FormID.
  No Utility.Wait anywhere: a wait inside the knock-out would let other scripts interleave with it.
  State = the RANK of SBKO_StateFaction (0x803): 10 knocked out, then 3 -> 2 -> 1 -> 0 while she comes to. Always a rank change,
@@ -755,4 +755,85 @@ Function UnequipHands(Actor akNpc) Global
 	ElseIf akNpc.GetEquippedShield()
 		akNpc.UnequipItem(akNpc.GetEquippedShield())
 	EndIf
+EndFunction
+
+; 2.3.0 SBKO_API.KnockOut's aiNarrateKO: SkyrimNet is told she went down. aiMode 1 = out loud (DirectNarration: nearby NPCs react),
+; 2 = quiet (RegisterPersistentEvent: they know and remember it, no dialogue); 0 = nothing. asKind: bleedout / combat / choke / sleep.
+; aiAggressorId = who did it (0 = nobody named). Called only when SkyrimNet is installed.
+Function NarrateKnockOut(Int aiFormId, Int aiAggressorId, String asKind, Int aiMode) Global
+	If aiMode <= 0
+		Return
+	EndIf
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return
+	EndIf
+	String sBy = ""
+	If aiAggressorId != 0
+		Actor akBy = Game.GetFormEx(aiAggressorId) as Actor
+		If akBy
+			sBy = " by " + akBy.GetDisplayName()
+		EndIf
+	EndIf
+	String sName = akNpc.GetDisplayName()
+	String sLine = sName + " has been knocked out" + sBy + " and lies unconscious on the ground."
+	If asKind == "choke"
+		sLine = sName + " has been choked unconscious" + sBy + " and lies limp on the ground."
+	ElseIf asKind == "sleep"
+		sLine = sName + " has been put into a deep magical sleep" + sBy + " and lies asleep on the ground."
+	EndIf
+	Actor akNobody = None
+	If aiMode == 2
+		SkyrimNetApi.RegisterPersistentEvent(sLine, akNpc, akNobody)
+	Else
+		SkyrimNetApi.DirectNarration(sLine, akNpc, akNobody)
+	EndIf
+EndFunction
+
+; 2.3.0 SBKO_API.KnockOut "dead" / "dead_all": she is killed with aiKillerId as the killer (0 = nobody's kill: no crime, no credit).
+; aiAllowEssential 1 ("dead_all"): her base record's essential / protected / invulnerable flags go off first (as KillFollower); if a
+; quest still keeps her alive she survives; the flags go back as they were either way. Returns 1.0 killed, 0.0 she survived, -1.0 gone / dead.
+Float Function KillBy(Int aiFormId, Int aiKillerId, Int aiAllowEssential) Global
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return -1.0
+	EndIf
+	If akNpc.IsDead()
+		Return -1.0
+	EndIf
+	Actor akKiller = None
+	If aiKillerId != 0
+		akKiller = Game.GetFormEx(aiKillerId) as Actor
+	EndIf
+	ActorBase kBase = akNpc.GetActorBase()
+	Bool bFlags = aiAllowEssential != 0 && kBase != None
+	Bool bWasEssential = False
+	Bool bWasProtected = False
+	Bool bWasInvulnerable = False
+	If bFlags
+		bWasEssential = kBase.IsEssential()
+		bWasProtected = kBase.IsProtected()
+		bWasInvulnerable = kBase.IsInvulnerable()
+		kBase.SetEssential(False)
+		kBase.SetProtected(False)
+		kBase.SetInvulnerable(False)
+	EndIf
+	akNpc.Kill(akKiller)
+	Utility.Wait(1.0)
+	Bool bDead = akNpc.IsDead()
+	If bFlags
+		; the flags go back either way: other NPCs can share this base record (a dead NPC stays dead)
+		If bWasInvulnerable
+			kBase.SetInvulnerable(True)
+		EndIf
+		If bWasEssential
+			kBase.SetEssential(True)
+		ElseIf bWasProtected
+			kBase.SetProtected(True)
+		EndIf
+	EndIf
+	If bDead
+		Return 1.0
+	EndIf
+	Return 0.0
 EndFunction

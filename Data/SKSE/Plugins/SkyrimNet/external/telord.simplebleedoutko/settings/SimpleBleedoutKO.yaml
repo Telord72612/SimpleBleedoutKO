@@ -1,0 +1,300 @@
+# SimpleBleedoutKO - its settings page in SkyrimNet (Settings -> SimpleBleedoutKO).
+# Keep this file's NAME: it is the page's name and where SkyrimNet keeps the values you save
+# (Data/SKSE/Plugins/SkyrimNet/config/plugins/SimpleBleedoutKO/settings.yaml).
+# SimpleBleedoutKO reads the page while the game runs (every few seconds and at each load): a change works at once, except the few
+# marked "restart the game".
+plugin:
+  name: "SimpleBleedoutKO"
+  version: "2.3.0"
+  description: "Knock-outs instead of endless bleedout: who is knocked out, how they heal and wake, your own knock-out hits, the Sleep spell."
+schema:
+  fields:
+    - name: "Use this page"
+      path: "bUseThisPage"
+      type: "bool"
+      defaultValue: true
+      category: "Settings source"
+      description: "On: SimpleBleedoutKO uses the values on this page. Off: it uses its file SBKO_Setting.ini (Data/SKSE/Plugins) instead, and this page is ignored."
+      supportsOverride: false
+
+    # ---- Who gets knocked out ----------------------------------------------------------------------------------------------------
+    - name: "Knock out followers"
+      path: "bKnockOutFollowers"
+      type: "bool"
+      defaultValue: true
+      category: "Who gets knocked out"
+      description: "A follower who falls in a fight is knocked out (unconscious, until healed or a few hours pass). Off: she kneels, like in the normal game."
+      supportsOverride: false
+    - name: "Knock out protected NPCs"
+      path: "bKnockOutProtected"
+      type: "bool"
+      defaultValue: true
+      category: "Who gets knocked out"
+      description: "The same for protected and essential NPCs (quest characters). Off: they kneel, like in the normal game."
+      supportsOverride: false
+    - name: "Knock out ordinary NPCs"
+      path: "bKnockOutNormalNPCs"
+      type: "bool"
+      defaultValue: true
+      category: "Who gets knocked out"
+      description: "Ordinary NPCs can be knocked out too (by a lucky hit when they are badly hurt). Off: they fight on and die as usual. Restart the game after changing this."
+      supportsOverride: false
+    - name: "Follower knock-out chance (%)"
+      path: "fKnockOutChanceFollowers"
+      type: "int"
+      defaultValue: 100
+      min: 0
+      max: 100
+      category: "Who gets knocked out"
+      description: "Each time a follower falls, the chance she is knocked out. If not, she kneels and gets up by herself. 100 = always, 0 = never."
+      supportsOverride: false
+    - name: "Protected NPC knock-out chance (%)"
+      path: "fKnockOutChanceProtected"
+      type: "int"
+      defaultValue: 100
+      min: 0
+      max: 100
+      category: "Who gets knocked out"
+      description: "The same chance for protected and essential NPCs. 100 = always, 0 = never."
+      supportsOverride: false
+    - name: "Follower death chance (%)"
+      path: "fFollowerDeathChance"
+      type: "int"
+      defaultValue: 0
+      min: 0
+      max: 100
+      category: "Who gets knocked out"
+      description: "Each time a follower falls, the chance she DIES of her wounds instead. 0 = followers never die from this mod. Leave it at 0 unless you want followers to be able to die."
+      supportsOverride: false
+    - name: "Knocked-out followers wait"
+      path: "bKnockedOutFollowersWait"
+      type: "bool"
+      defaultValue: true
+      category: "Who gets knocked out"
+      description: "A knocked-out follower waits where she fell, so the game does not drag her through doors after you. She follows again once she is up and you are near. Like any follower told to wait, she goes home if you stay away about 3 game days. Nether's Follower Framework users: off."
+      supportsOverride: false
+    - name: "Ordinary NPC knock-out health (%)"
+      path: "fNormalNPCKnockOutHealthPercent"
+      type: "int"
+      defaultValue: 15
+      min: 1
+      max: 100
+      category: "Who gets knocked out"
+      description: "An ordinary NPC can be knocked out by a hit once her Health is this low."
+      supportsOverride: false
+
+    # ---- Healing ---------------------------------------------------------------------------------------------------------------
+    - name: "Healing speed"
+      path: "fRegenRate"
+      type: "float"
+      defaultValue: 0.1
+      min: -1
+      max: 5
+      category: "Healing"
+      description: "How fast followers and protected NPCs heal by themselves. The game's own is 5; lower = they stay hurt longer (0.01 = no healing without potions or magic). -1 = leave the game's value alone (after a restart)."
+      supportsOverride: false
+    - name: "Stop the full heal after a fight"
+      path: "iBlockCombatEndHeal"
+      type: "select"
+      options: ["0 - Off", "1 - Followers only", "2 - Everyone protected"]
+      defaultValue: "2 - Everyone protected"
+      category: "Healing"
+      description: "The game fully heals essential NPCs when a fight ends. This stops it, so they stay hurt."
+      supportsOverride: false
+
+    # ---- Waking ----------------------------------------------------------------------------------------------------------------
+    - name: "A heal wakes them"
+      path: "bHealWakes"
+      type: "bool"
+      defaultValue: true
+      category: "Waking"
+      description: "A heal (spell, potion, scroll, staff) wakes a knocked-out NPC."
+      supportsOverride: false
+    - name: "Health when waking (%)"
+      path: "fWakeHealthPercent"
+      type: "int"
+      defaultValue: 25
+      min: 1
+      max: 100
+      category: "Waking"
+      description: "She wakes up with at least this much Health."
+      supportsOverride: false
+    - name: "Wakes by herself after (hours, shortest)"
+      path: "fWakeAfterHoursMin"
+      type: "float"
+      defaultValue: 6
+      min: 0
+      max: 48
+      category: "Waking"
+      description: "Without a heal, she wakes up by herself after a random time between the shortest and the longest (game hours)."
+      supportsOverride: false
+    - name: "Wakes by herself after (hours, longest)"
+      path: "fWakeAfterHoursMax"
+      type: "float"
+      defaultValue: 12
+      min: 0
+      max: 48
+      category: "Waking"
+      description: "The longest time (game hours). Set it equal to the shortest for a fixed time."
+      supportsOverride: false
+    - name: "On-screen messages"
+      path: "bNotifications"
+      type: "bool"
+      defaultValue: true
+      category: "Waking"
+      description: "Short messages at the top of the screen (knocked out, wakes up)."
+      supportsOverride: false
+
+    # ---- SkyrimNet -------------------------------------------------------------------------------------------------------------
+    - name: "Quiet wake-ups (%)"
+      path: "fWakeQuietPercent"
+      type: "int"
+      defaultValue: 0
+      min: 0
+      max: 100
+      category: "SkyrimNet"
+      description: "How a wake-up is told to the AI. 0 = out loud: nearby NPCs react and talk about it. 100 = quietly: they know and remember it, but don't talk about it. 50 = every 2nd one quiet, 20 = 1 in 5. Raise it if many wake-ups at once flood SkyrimNet."
+      supportsOverride: false
+    - name: "Wait between wake-up lines (seconds)"
+      path: "fWakeNarrationCooldownSeconds"
+      type: "int"
+      defaultValue: 0
+      min: 0
+      max: 600
+      category: "SkyrimNet"
+      description: "After one wake-up is told to the AI, wait this many seconds before telling the next one (the ones in between are not told; the on-screen message still shows). 0 = no wait, 60 = 1 minute."
+      supportsOverride: false
+    - name: "Woken to talk"
+      path: "bWokenToTalk"
+      type: "bool"
+      defaultValue: true
+      category: "SkyrimNet"
+      description: "Someone sleeping that you wake up to talk knows that you woke her. Restart the game after turning it on."
+      supportsOverride: false
+
+    # ---- Your hits -------------------------------------------------------------------------------------------------------------
+    - name: "Your hits can knock out"
+      path: "bHitKnockOut"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "Your own hits can knock someone out (no roll), in the ways below. Restart the game after turning it on."
+      supportsOverride: false
+    - name: "...a bash"
+      path: "bBashKnockOut"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "A bash with a shield, weapon, bow or torch."
+      supportsOverride: false
+    - name: "...a mace or warhammer"
+      path: "bBluntKnockOut"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "A mace or warhammer hit (Skyrim VR with PLANCK: on the head only)."
+      supportsOverride: false
+    - name: "...a sneak attack"
+      path: "bSneakKnockOut"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "A sneak attack, or a hit when she can't see you."
+      supportsOverride: false
+    - name: "...when she is badly hurt"
+      path: "bLowHealthKnockOut"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "Any of your hits when her Health is at or below the percent below."
+      supportsOverride: false
+    - name: "Badly hurt at (%)"
+      path: "fLowHealthKnockOutPercent"
+      type: "int"
+      defaultValue: 10
+      min: 1
+      max: 100
+      category: "Your hits"
+      description: "Her Health at or below this counts as badly hurt."
+      supportsOverride: false
+    - name: "A helmet protects her"
+      path: "bHelmetProtects"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "A real helmet stops your knock-out hits."
+      supportsOverride: false
+    - name: "Wig mods that are not helmets"
+      path: "sHelmetIgnorePlugins"
+      type: "string"
+      defaultValue: "KSWigsSMP.esp, Xing SMP Hairs and Wigs - Dint999.esp, [ELLE] Roca.esp, [ELLE] Warrior.esp, [ELLE] Knight Elaine.esp, [ELLE] SK Shinobi.esp, DreadGirl.esp, Skyrim On Skooma.esp"
+      category: "Your hits"
+      description: "Wig and hair mods whose items would count as a helmet by mistake: their plugin names, separated by commas."
+      supportsOverride: false
+    - name: "...your followers too"
+      path: "bHitKnockOutFollowers"
+      type: "bool"
+      defaultValue: true
+      category: "Your hits"
+      description: "You can knock out your own followers too."
+      supportsOverride: false
+
+    # ---- Sleep spell -----------------------------------------------------------------------------------------------------------
+    - name: "Sleep spell"
+      path: "bSleepSpell"
+      type: "bool"
+      defaultValue: true
+      category: "Sleep spell"
+      description: "The Sleep spell (Illusion - Drevis Neloren sells it) puts someone to sleep."
+      supportsOverride: false
+    - name: "...on your followers too"
+      path: "bSleepSpellFollowers"
+      type: "bool"
+      defaultValue: true
+      category: "Sleep spell"
+      description: "It works on your followers too."
+      supportsOverride: false
+    - name: "Any hit wakes a sleeper"
+      path: "bSleepWakeOnHit"
+      type: "bool"
+      defaultValue: true
+      category: "Sleep spell"
+      description: "Any hit wakes someone the spell put to sleep."
+      supportsOverride: false
+    - name: "Talking wakes a sleeper"
+      path: "bSleepWakeOnTalk"
+      type: "bool"
+      defaultValue: true
+      category: "Sleep spell"
+      description: "Talking to a sleeper wakes her. Diary of Mine users: off (or talking wakes her before you can choose Tie-up or Bag)."
+      supportsOverride: false
+
+    # ---- Extras ----------------------------------------------------------------------------------------------------------------
+    - name: "Skin marks"
+      path: "bSkinMarks"
+      type: "bool"
+      defaultValue: true
+      category: "Extras"
+      description: "Skin marks where Injury Engine wounds someone (needs Injury Engine, RaceMenu and Battle Wounds). Restart the game after changing this."
+      supportsOverride: false
+    - name: "...on you too"
+      path: "bSkinMarksOnPlayer"
+      type: "bool"
+      defaultValue: true
+      category: "Extras"
+      description: "Skin marks on your own character too."
+      supportsOverride: false
+    - name: "Choke marks"
+      path: "bChokeMark"
+      type: "bool"
+      defaultValue: true
+      category: "Extras"
+      description: "A choke leaves a hand-shaped bruise around the neck - stronger the longer it was held. It fades over game hours; healing speeds it up. Needs Skin marks on, and RaceMenu's face overlays at 17 or more (iNumOverlays=17)."
+      supportsOverride: false
+    - name: "Loot a knocked-out NPC"
+      path: "bLootKnockedOut"
+      type: "bool"
+      defaultValue: true
+      category: "Extras"
+      description: "Sneak and activate a knocked-out NPC to take her things (never counts as stealing). MageVR Reborn's VR Backpack: with its pickpocket on, its panel opens instead. Restart the game after turning it on."
+      supportsOverride: false

@@ -256,6 +256,21 @@ namespace SBKO::Helper
                                        kWhat);
     }
 
+    bool NarrateKnockOut(RE::FormID a_id, RE::FormID a_by, const char* a_kind, std::int32_t a_mode)
+    {
+        return VmCall::StaticIfPresent(kScript, "NarrateKnockOut",
+                                       RE::MakeFunctionArguments(AsInt(a_id), AsInt(a_by), RE::BSFixedString(a_kind ? a_kind : ""),
+                                                                 static_cast<std::int32_t>(a_mode)),
+                                       kWhat);
+    }
+
+    bool KillBy(RE::FormID a_id, RE::FormID a_killer, bool a_allowEssential, FloatReply a_reply)
+    {
+        return VmCall::StaticIfPresentThen(kScript, "KillBy",
+                                           RE::MakeFunctionArguments(AsInt(a_id), AsInt(a_killer), static_cast<std::int32_t>(a_allowEssential ? 1 : 0)),
+                                           kWhat, FloatOf(std::move(a_reply)));
+    }
+
     bool DedIsDowned(RE::FormID a_id, FloatReply a_reply)
     {
         return VmCall::StaticIfPresentThen("SBKO_DeD", "IsDowned", RE::MakeFunctionArguments(AsInt(a_id)),

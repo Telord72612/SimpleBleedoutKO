@@ -1,4 +1,4 @@
-# SimpleBleedoutKO 2.2.2
+# SimpleBleedoutKO 2.3.0
 
 **Knock-outs instead of endless bleedout.** When a follower, a quest NPC or any other protected / essential character drops, they are
 **knocked out cold** - ragdolled, unconscious, not regenerating - and they stay down until **you heal them** or a few game hours pass.
@@ -9,6 +9,8 @@ round dazed and confused.
 One SKSE plugin for **Skyrim SE, AE and VR**. **Tested in Skyrim VR 1.4.15.** On SE / AE it is checked against the game files
 (SE 1.5.97, AE 1.6.1170 and 1.7.104) but **not yet run in game** - please report how it goes and attach `SimpleBleedoutKO.log`.
 
+**New in 2.3.0:** an **API for other mods** (knock an NPC out, wake or kill them, and listen to SBKO's events - guides in `docs/`),
+a **settings page inside SkyrimNet**, and the choke's neck bruise is on by default.
 **New in 2.2.2:** a knocked-out follower waits where she fell (the game no longer drags her through doors while she is down), a
 knock-out waits until you are near, and DeD Defeat (Delectatio et Dominium) is respected.
 **New in 2.2.0:** a knock-out *chance* for followers and protected NPCs, a built-in follower *death* chance (no other mod needed),
@@ -105,8 +107,8 @@ A SkyrimNet prompt pack (`telord.simplebleedoutko`) tells the AI:
   its "Wake" on a sleeper works. Diary of Mine's slaves are never knocked out.
 - **SeverActions** - a knocked-out follower is taken out of its hunger / fatigue / cold tracking and put back, needs restored, on waking.
 - **Smart NPC Potions** - no potion drinking while unconscious.
-- **VRTouchEvents** - never knocks out someone VRTouchEvents is choking. A choke hand-off (a choked-out NPC kept by this mod's rules) is
-  built in and waits for a VRTouchEvents update.
+- **VRTouchEvents** - never knocks out someone VRTouchEvents is choking. Its choke hands the choked-out NPC to this mod through the API
+  (a knock-out, or a kill when the choke goes on), and reacts to this mod's events.
 - **PLANCK** (VR) - the head-only mace rule.
 - **Devious Devices** - its items never count as armour or a helmet.
 - **MageVR Reborn** (VR) - see the looting note above.
@@ -136,9 +138,12 @@ A SkyrimNet prompt pack (`telord.simplebleedoutko`) tells the AI:
 ## Installation
 1. Install with your mod manager (MO2 / Vortex) - a plain zip, no installer.
 2. **For face marks:** open RaceMenu's `SKSE/Plugins/skee64.ini` (SE / AE) or `skeevr.ini` (VR) and set `[Overlays/Face]
-   iNumOverlays=13` or more (the stock value is 3; body, hand and feet marks work with the stock counts).
-3. Optional: tune `SKSE/Plugins/SBKO_Setting.ini` - the everyday options, each explained. The advanced ones (the roll formula, skin-mark
-   slots, logging, ...) are in `SKSE/Plugins/SimpleBleedoutKO.ini`. Restart the game after an edit.
+   iNumOverlays=17` or more (the stock value is 3; 13 is enough without the choke's neck bruise; body, hand and feet marks work with the
+   stock counts).
+3. Optional: tune the everyday options. **With SkyrimNet (0.29 or later):** on SkyrimNet's page (Settings -> SimpleBleedoutKO) - a
+   change works at once, except the few marked "restart the game"; the page wins while its "Use this page" is on (the default).
+   **Without SkyrimNet** (or with "Use this page" off): `SKSE/Plugins/SBKO_Setting.ini`, each option explained; restart the game after an
+   edit. The advanced options (the roll formula, skin-mark slots, logging, ...) are in `SKSE/Plugins/SimpleBleedoutKO.ini`.
 4. It can be added to an existing save.
 
 **Updating from 2.0.0:** let the mod manager replace the files. The everyday options moved from `SimpleBleedoutKO.ini` to
@@ -201,10 +206,12 @@ NPC's knock-out timer now), `sbko marks status`. These are debugging tools.
 care about.
 
 ## For modders
-`SBKO_API` (Papyrus, `Native Hidden`, source in `Scripts/Source/SBKO_API.psc`): `Int ApiVersion()` (= 1),
-`Bool Holds(Actor akTarget)`, `Bool TakeOver(Actor akTarget, Actor akAggressor, String asSource, Float afChokeSeconds)` (source
-`"VRTouchEvents.choke"`), `ChokeReleased(Actor akVictim, Float afSecondsHeld)`. Call them through your own gate script so your scripts
-still load without this mod. The knock-out state is also readable as the rank of `SBKO_StateFaction` (`SimpleBleedoutKO_001.esp` 0x803;
+**The knock-out API** (`SBKO_API`, ApiVersion 2): `KnockOut(target, aggressor, source, type, hours, marks, narrateKO, narrateWake)`
+(types `bleedout`, `combat`, `choke`, `sleep`, `dead`, `dead_all`), `WakeUp(target, source)`, `GetKOType(target)`, `Holds(target)`, and
+two SKSE mod events for every knock-out: `SBKO_KnockedOut` and `SBKO_WokeUp`. Step-by-step guide: `docs/SBKO_API_Guide.md` (also in
+`SKSE/Plugins/SimpleBleedoutKO/`); a strict reference for AI coding agents: `docs/SBKO_API_for_AI_Agents.md`. The full declarations are
+in `Scripts/Source/SBKO_API.psc`. Call them through your own gate script so your scripts still load without this mod. ApiVersion 1's
+`TakeOver` / `ChokeReleased` still work. The knock-out state is also readable as the rank of `SBKO_StateFaction` (`SimpleBleedoutKO_001.esp` 0x803;
 10 = knocked out, 3 -> 1 = coming round) and `SBKO_SleepFaction` (0x80A: 1 / 2 = Sleep spell, 3 = choked).
 
 ## Building from source

@@ -6,7 +6,8 @@
 //
 // Files: Data/SKSE/Plugins/SimpleBleedoutKO.ini (the advanced options), then Data/SKSE/Plugins/SBKO_Setting.ini (2.1.0: the
 // everyday options under friendlier names - see Settings.cpp kUserKeys; a value there wins). Read ONCE at kDataLoaded, before the
-// check thread starts; read-only afterwards, so no lock is needed to read it.
+// check thread starts. 2.3.0: SkyrimNet's settings page (PageStart / PageRefresh) can publish a NEW snapshot while the game runs; a
+// snapshot is immutable and never freed, so `const auto& cfg = Get()` stays valid without a lock (a later Get() may see a newer one).
 namespace SBKO::Settings
 {
     struct Values
@@ -198,8 +199,8 @@ namespace SBKO::Settings
         float stageAlphas[3]     = { 0.50f, 0.75f, 1.00f };   // sStageAlphas - light, medium, severe (the DDAB ladder)
         float alphaFloor         = 0.30f;   // fAlphaFloor         - the lowest alpha ever painted (the "barely used" step)
         float alphaScale         = 1.0f;    // fAlphaScale         - one "stronger / softer" knob over every alpha (the result stays 0.30..1.0)
-        bool  chokeMark          = false;   // bChokeMark          - the choke hand mark (Face 16). rc200: off by default (= the
-                                            //                       public ini; VRTouchEvents paints its own choke neck marks)
+        bool  chokeMark          = true;    // bChokeMark          - the choke hand mark (Face 16). 2.3.0: ON by default, an everyday
+                                            //                       option (SBKO_Setting.ini + the SkyrimNet page); VRTouchEvents paints none
         float chokeSteps[2]      = { 20.0f, 30.0f };   // sChokeSteps - seconds held: < 20 -> step 1 (0.50), 20-30 -> step 2 (0.75), >= 30 -> 3 (1.00)
         float chokeHoursPerStep  = 12.0f;   // fChokeHoursPerStep  - its life: 12 game hours per step (DDAB's 12 h per phase)
         float chokeHealShare     = 0.5f;    // fChokeHealShare     - each healing spell / potion takes this share of the life that is LEFT
@@ -223,4 +224,10 @@ namespace SBKO::Settings
     // Parse SimpleBleedoutKO.ini, then SBKO_Setting.ini (missing file / key -> the default), log every value read and the
     // effective set with the file each value came from.
     void Load();
+
+    // 2.3.0: the SkyrimNet settings page. PageStart (at the data load, after Load): binds SkyrimNet's C++ API and reads the page once.
+    // PageRefresh: reads it again; returns the PREVIOUS snapshot when the values changed (Get() now returns a new one), else nullptr.
+    // Task context; a snapshot is immutable and never freed.
+    void          PageStart();
+    const Values* PageRefresh(const char* a_why);
 }

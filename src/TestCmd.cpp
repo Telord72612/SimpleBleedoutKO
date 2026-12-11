@@ -62,7 +62,7 @@ namespace SBKO::TestCmd
 
         // u6h: `sbko`'s three optional words (the engine keeps this pointer - a static array, never on a stack)
         RE::SCRIPT_PARAMETER kSbkoParams[] = {
-            { "Test (help, status, sleep, headko, roll, hitwake, toy, timer, refill, fdc, fdchit, takeover, holds, release, woken, sleepstate, marks)",
+            { "Test (help, status, sleep, headko, roll, hitwake, toy, timer, refill, fdc, fdchit, takeover, holds, release, woken, sleepstate, marks, api)",
               RE::SCRIPT_PARAM_TYPE::kChar, true },
             { "Option", RE::SCRIPT_PARAM_TYPE::kChar, true },
             { "Option", RE::SCRIPT_PARAM_TYPE::kChar, true },
@@ -349,6 +349,13 @@ namespace SBKO::TestCmd
             if (sub == "toy") {   // the player's own hands - no NPC needed
                 if (!onlyOpts({})) return true;   // u6h fix 1
                 Say("sbko toy", Knockout::ConsoleToy());
+                return true;
+            }
+            if (sub == "api") {   // 2.3.0: SBKO_API.KnockOut / WakeUp / GetKOType through the natives' own path (the player = the aggressor)
+                RE::NiPointer<RE::TESObjectREFR> hold;
+                auto* actor = Target("sbko api", a_thisObj, hold);
+                if (!actor) return true;
+                Say("sbko api", Knockout::ConsoleApi(actor, opts));
                 return true;
             }
             static constexpr const char* kTargetTests[] = { "status", "sleep",    "headko", "roll",    "hitwake", "timer", "refill",

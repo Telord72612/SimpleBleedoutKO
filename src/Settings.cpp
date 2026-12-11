@@ -1,5 +1,8 @@
 #include "PCH.h"
 #include "Settings.h"
+#include "SkyrimNetConfig.h"   // 2.3.0: the SkyrimNet settings page
+
+#include <optional>
 
 // The hand ini parser - shape copied from the SkyrimNetMouthBridge plugin:
 // strip ;# comments, `key = value`, case-insensitive keys, unknown keys warned, a bad value keeps the earlier value. Sections
@@ -9,6 +12,17 @@ namespace SBKO::Settings
     namespace
     {
         Values g_values;
+        // 2.3.0: what Get() returns - g_values until the SkyrimNet page publishes its first snapshot. A published snapshot is
+        // IMMUTABLE and never freed (g_kept), so a caller holding `const auto& cfg = Get()` across a lock or a VM call stays valid.
+        std::atomic<const Values*>               g_cur{ &g_values };
+        Values                                   g_ini;          // the ini files' result (Load) - the base every page read starts from
+        bool                                     g_iniChanceKO = true;   // bChanceKO BEFORE Load's "no ordinary NPC" rule (the page may turn them on)
+        bool                                     g_pageSeen    = false;  // SkyrimNet has registered the page (its values can be read)
+        bool                                     g_notReadyLogged = false;
+        std::vector<std::unique_ptr<const Values>> g_kept;       // every published snapshot (tiny; only a CHANGED page publishes)
+        std::mutex                               g_pageMtx;      // one page read at a time
+        std::string                              g_lastPageSig;  // the page's values at the last read (nothing changed = nothing done)
+        int                                      g_snApi = 0;    // SkyrimNet's API version (0 = no page: SkyrimNet missing or too old)
 
         std::string Trim(const std::string& s)
         {
@@ -71,7 +85,7 @@ namespace SBKO::Settings
         }
     }
 
-    const Values& Get() noexcept { return g_values; }
+    const Values& Get() noexcept { return *g_cur.load(std::memory_order_acquire); }
 
     namespace
     {
@@ -101,6 +115,15 @@ namespace SBKO::Settings
                             return Applied::kRejected;
                         }
                         v.wakeNarrationEvent = s;
+                    }
+                    else if (is("fWakeQuietPercent")) {   // 2.3.0: the same share as a PERCENT (0 = all out loud, 100 = all quiet); the old key still read
+                        const float s = std::stof(val);
+                        if (s < 0.0f || s > 100.0f) {
+                            logger::warn("[ini] [{}] fWakeQuietPercent = {} is not between 0 and 100 (0 = out loud, 100 = quiet, 20 = 1 in 5) - kept "
+                                         "the earlier value", section, val);
+                            return Applied::kRejected;
+                        }
+                        v.wakeNarrationEvent = s / 100.0f;
                     }
                     else if (is("fKnockOutChanceFollowers") || is("fKnockOutChanceProtected") || is("fFollowerDeathChance")) {   // 2.2.0: a PERCENT, 0-100
                         const float p = std::stof(val);
@@ -407,6 +430,7 @@ namespace SBKO::Settings
         // Relative to the game's working directory; MO2's VFS maps Data/ as usual. The everyday file last: its values win.
         ReadFile("Data/SKSE/Plugins/SimpleBleedoutKO.ini", false, v, readFrom);
         ReadFile("Data/SKSE/Plugins/SBKO_Setting.ini", true, v, readFrom);
+        g_iniChanceKO = v.chanceKO;   // 2.3.0: before the rule below - every page read starts from it
         if (!v.koNormal && v.chanceKO) {
             v.chanceKO = false;
             logger::info("[ini] bKnockOutNormalNPCs 0 -> bChanceKO 0 as well: an ordinary NPC is never knocked out (no roll, and her "
@@ -443,6 +467,7 @@ namespace SBKO::Settings
         }
 
         g_values        = v;
+        g_ini           = v;   // 2.3.0: the base of every SkyrimNet page read
         const auto from = [&](const char* k) {
             const auto it = readFrom.find(Lower(k));
             return it != readFrom.end() ? std::format("from {}", it->second.file) : std::string("default");
@@ -591,4 +616,207 @@ namespace SBKO::Settings
         logger::info("[ini] in effect: [Log] bLogEffects = {} ({})", v.logEffects ? 1 : 0, from("bLogEffects"));
         logger::info("[ini] in effect: [Log] bLogFootsteps = {} ({})", v.logFootsteps ? 1 : 0, from("bLogFootsteps"));
     }
+    // ==== 2.3.0: the SkyrimNet settings page ============================================================================================
+    // SkyrimNet draws the page from SkyrimNet/external/telord.simplebleedoutko/settings/SimpleBleedoutKO.yaml and keeps the values the player
+    // saves. SBKO reads them (PublicGetPluginConfigValue, strings) at the data load, at every save load and every few seconds of play; the
+    // keys are the everyday file's names and go through the SAME path (the friendly name -> its key + the percent conversion, ApplyKey's
+    // checks). "Use this page" (bUseThisPage, on by default) on: the page's values over the ini files' result; off: the ini files alone.
+    // SkyrimNet registers its plugin pages on a worker thread some time after it starts - when SBKO's data load comes first, the page's
+    // STORED file is read directly, so the options SBKO uses only at the start follow the page too.
+    namespace
+    {
+        constexpr const char* kPageName   = "SimpleBleedoutKO";
+        constexpr const char* kPageFile   = "Data/SKSE/Plugins/SkyrimNet/config/plugins/SimpleBleedoutKO/settings.yaml";
+        constexpr const char* kAbsent     = "\x01";   // "not on the page" (an EMPTY value is a real one: an emptied helmet list)
+        constexpr const char* kPageKeys[] = {
+            "bKnockOutFollowers", "bKnockOutProtected", "bKnockOutNormalNPCs", "fKnockOutChanceFollowers", "fKnockOutChanceProtected",
+            "fFollowerDeathChance", "bKnockedOutFollowersWait", "fNormalNPCKnockOutHealthPercent", "fRegenRate", "iBlockCombatEndHeal",
+            "bHealWakes", "fWakeHealthPercent", "fWakeAfterHoursMin", "fWakeAfterHoursMax", "bNotifications", "fWakeQuietPercent",
+            "fWakeNarrationCooldownSeconds", "bWokenToTalk", "bHitKnockOut", "bBashKnockOut", "bBluntKnockOut", "bSneakKnockOut",
+            "bLowHealthKnockOut", "fLowHealthKnockOutPercent", "bHelmetProtects", "sHelmetIgnorePlugins", "bHitKnockOutFollowers",
+            "bSleepSpell", "bSleepSpellFollowers", "bSleepWakeOnHit", "bSleepWakeOnTalk", "bSkinMarks", "bSkinMarksOnPlayer",
+            "bChokeMark", "bLootKnockedOut",
+        };
+
+        using PageGet = std::function<std::optional<std::string>(const char*)>;
+
+        // a stored value as plain text: surrounding quotes off ("..." or '...', with '' inside single quotes = ')
+        std::string Unquote(std::string a_s)
+        {
+            a_s = Trim(a_s);
+            if (a_s.size() >= 2 && ((a_s.front() == '"' && a_s.back() == '"') || (a_s.front() == '\'' && a_s.back() == '\''))) {
+                const char q = a_s.front();
+                a_s          = a_s.substr(1, a_s.size() - 2);
+                if (q == '\'') {
+                    std::string o;
+                    for (std::size_t i = 0; i < a_s.size(); ++i) {
+                        o += a_s[i];
+                        if (a_s[i] == '\'' && i + 1 < a_s.size() && a_s[i + 1] == '\'') ++i;
+                    }
+                    a_s = std::move(o);
+                }
+            }
+            return a_s;
+        }
+
+        std::optional<std::string> ApiValue(const char* a_key)
+        {
+            if (!SN::PublicGetPluginConfigValue) return std::nullopt;
+            const std::string s = SN::PublicGetPluginConfigValue(kPageName, a_key, kAbsent);
+            if (s == kAbsent) return std::nullopt;
+            return Unquote(s);
+        }
+
+        // SkyrimNet knows the page (PublicGetPluginConfig gives "{}" until it registered it)
+        bool PageRegistered()
+        {
+            if (!SN::PublicGetPluginConfig) return true;   // an API without it: trust the value reads
+            const std::string j = Trim(SN::PublicGetPluginConfig(kPageName));
+            return !j.empty() && j != "{}";
+        }
+
+        // the page's stored file (what SkyrimNet saved), read directly: its top-level "key: value" lines
+        std::unordered_map<std::string, std::string> ReadPageFile()
+        {
+            std::unordered_map<std::string, std::string> out;
+            std::ifstream                                in(kPageFile);
+            if (!in) return out;
+            std::string line;
+            while (std::getline(in, line)) {
+                if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#') continue;
+                const auto c = line.find(':');
+                if (c == std::string::npos) continue;
+                std::string val = Trim(line.substr(c + 1));
+                if (!val.empty() && val.front() != '"' && val.front() != '\'') {
+                    if (const auto h = val.find(" #"); h != std::string::npos) val = Trim(val.substr(0, h));   // a comment after a plain value
+                }
+                out[Lower(Trim(line.substr(0, c)))] = Unquote(val);
+            }
+            return out;
+        }
+
+        // one read of the page (a_get) -> a new snapshot when its values changed. Caller holds g_pageMtx.
+        const Values* Publish(const PageGet& a_get, const char* a_why, const char* a_from)
+        {
+            bool on = true;
+            if (const auto u = a_get("bUseThisPage"); u && !u->empty()) {
+                try {
+                    on = ParseBool(*u);
+                } catch (...) {
+                }
+            }
+            std::vector<std::pair<const char*, std::string>> vals;
+            std::string                                       sig = on ? "on" : "off";
+            if (on) {
+                for (const char* k : kPageKeys) {
+                    const auto s = a_get(k);
+                    sig += '|';
+                    sig += s ? *s : std::string(kAbsent);
+                    if (s) vals.emplace_back(k, *s);
+                }
+            }
+            if (sig == g_lastPageSig) return nullptr;   // nothing changed since the last read
+            const bool first = g_lastPageSig.empty();
+            g_lastPageSig    = sig;
+
+            Values v   = g_ini;
+            v.chanceKO = g_iniChanceKO;   // before Load's rule: the page may turn ordinary NPCs back on
+            int         applied = 0;
+            std::string shown;
+            for (const auto& [name, val] : vals) {
+                if (_stricmp(name, "sHelmetIgnorePlugins") == 0 && val.empty()) {   // an emptied list = no plugin ignored
+                    v.helmetIgnorePlugins.clear();
+                    ++applied;
+                    shown += std::format("{}{} = (empty)", shown.empty() ? "" : " | ", name);
+                    continue;
+                }
+                if (val.empty()) continue;
+                std::string key     = name;
+                double      divisor = 1.0;
+                for (const auto& u : kUserKeys) {
+                    if (_stricmp(name, u.name) == 0) {
+                        key     = u.canonical;
+                        divisor = u.divisor;
+                        break;
+                    }
+                }
+                try {
+                    const std::string valUse = divisor != 1.0 ? std::format("{}", std::stod(val) / divisor) : val;
+                    if (ApplyKey(v, key, valUse, "SkyrimNet page") == Applied::kOk) {
+                        ++applied;
+                        shown += std::format("{}{} = {}", shown.empty() ? "" : " | ", name, val);
+                    }
+                } catch (...) {
+                    logger::warn("[settings] SkyrimNet page: bad value for {}: '{}' - the ini's value kept", name, val);
+                }
+            }
+            if (!v.koNormal && v.chanceKO) v.chanceKO = false;   // Load's rule (the hook itself is decided at the start)
+            if (v.recoverMaxHours < v.recoverMinHours)
+                logger::warn("[settings] SkyrimNet page: the longest wake time {} is below the shortest {} - the timer uses the shortest",
+                             v.recoverMaxHours, v.recoverMinHours);
+
+            const Values* old = g_cur.load(std::memory_order_acquire);
+            auto          nv  = std::make_unique<const Values>(v);
+            const Values* np  = nv.get();
+            g_kept.push_back(std::move(nv));
+            g_cur.store(np, std::memory_order_release);
+            if (on)
+                logger::info("[settings] SkyrimNet page ({}, {}{}): ON - its {} value(s) win over the ini files: {}", a_why, a_from,
+                             first ? ", first read" : ", changed", applied, shown.empty() ? std::string("(none saved yet)") : shown);
+            else
+                logger::info("[settings] SkyrimNet page ({}, {}{}): OFF (Use this page) - SBKO_Setting.ini / SimpleBleedoutKO.ini are used", a_why,
+                             a_from, first ? ", first read" : ", changed");
+            return old;
+        }
+    }
+
+    const Values* PageRefresh(const char* a_why)
+    {
+        if (!g_snApi) return nullptr;
+        std::scoped_lock lk(g_pageMtx);
+        if (!g_pageSeen) {
+            if (!PageRegistered()) {
+                if (!g_notReadyLogged) {
+                    g_notReadyLogged = true;
+                    logger::info("[settings] SkyrimNet page ({}): SkyrimNet has not registered it yet - read again at the next chance", a_why);
+                }
+                return nullptr;
+            }
+            g_pageSeen = true;
+        }
+        return Publish(ApiValue, a_why, "SkyrimNet");
+    }
+
+    void PageStart()
+    {
+        g_snApi = SN::Bind();
+        if (!g_snApi) {
+            logger::info("[settings] SkyrimNet page: SkyrimNet.dll not loaded or older than its C++ API 3 - the ini files are used");
+            return;
+        }
+        logger::info("[settings] SkyrimNet page: SkyrimNet C++ API {} - SBKO reads its page '{}' now, at every load and every few seconds",
+                     g_snApi, kPageName);
+        std::scoped_lock lk(g_pageMtx);
+        if (PageRegistered()) {
+            g_pageSeen = true;
+            Publish(ApiValue, "the data load", "SkyrimNet");
+            return;
+        }
+        // SkyrimNet has not registered its pages yet: the stored file, so the options used only at the start follow the page too
+        const auto file = ReadPageFile();
+        if (file.empty()) {
+            logger::info("[settings] SkyrimNet page: not registered yet and no saved page file ({}) - the ini files for now; the page is read "
+                         "as soon as SkyrimNet has it", kPageFile);
+            return;
+        }
+        logger::info("[settings] SkyrimNet page: not registered yet - its saved file is read directly ({}, {} value(s))", kPageFile, file.size());
+        Publish(
+            [&file](const char* a_key) -> std::optional<std::string> {
+                const auto it = file.find(Lower(a_key));
+                if (it == file.end()) return std::nullopt;
+                return it->second;
+            },
+            "the data load", "its saved file");
+    }
+
 }

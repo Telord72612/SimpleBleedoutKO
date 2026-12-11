@@ -1,5 +1,27 @@
 # SimpleBleedoutKO - changelog
 
+## 2.3.0
+
+**An API for other mods**
+- `SBKO_API.KnockOut(target, aggressor, source, type, hours, marks, narrateKO, narrateWake)`: another mod can have an NPC knocked out
+  by this mod - `bleedout`, `combat`, `choke` or `sleep` - or killed (`dead`; `dead_all` also kills essential / protected NPCs, unless a
+  quest keeps them alive). It chooses the time until the timer wake, whether the knock-out leaves its own mark, and how SkyrimNet is told
+  at the knock-out and the wake (off, out loud, quietly, or this mod's own setting). Also `WakeUp`, `GetKOType` and `Holds`.
+- Two SKSE mod events for EVERY knock-out this mod makes: `SBKO_KnockedOut` (it happened / it did not, and why) and `SBKO_WokeUp` (awake
+  again / lost: died, taken by another mod, gone). Other mods react to them - VRTouchEvents' choke now works this way.
+- Guides: `docs/SBKO_API_Guide.md` (for mod authors) and `docs/SBKO_API_for_AI_Agents.md` (a reference for AI coding agents).
+- Console test: `sbko api <type> [hours] [ko0-2] [wake0-2] [nomarks]`, `sbko api wake`, `sbko api type`.
+
+**A settings page inside SkyrimNet**
+- SkyrimNet 0.29 or later: Settings -> SimpleBleedoutKO. Every everyday option, explained, with sliders for the chances. A change works
+  while you play (the few that need a restart say so). "Use this page" (on by default): the page wins over `SBKO_Setting.ini`; off: the
+  file is used. The follower death chance stays 0 by default.
+
+**Settings**
+- The quiet wake-up share is now a percent: `fWakeQuietPercent` (0-100) in `SBKO_Setting.ini`. The old `fWakeNarrationAsEvent` (0-1)
+  is still read.
+- The choke's neck bruise (`bChokeMark`) is an everyday option, **on** by default (needs RaceMenu's face overlays at 17 or more).
+
 ## 2.2.2
 
 **Knocked-out followers are no longer dragged through doors**

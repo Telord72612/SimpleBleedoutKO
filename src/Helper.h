@@ -114,6 +114,10 @@ namespace SBKO::Helper
     // 2.2.2: SBKO_DeD.IsDowned - asks DeD Defeat (DeDService.IsDowned / IsPacified) whether it still holds her: the reply 1 = yes,
     // 0 = no, -1 = not found. Called only while DeD_Framework.esp is loaded. false = not dispatched (no SBKO_DeD.pex, the VM not ready)
     bool DedIsDowned(RE::FormID a_id, FloatReply a_reply);
+    // 2.3.0 the knock-out API: NarrateKnockOut - SkyrimNet is told she went down (a_mode 1 out loud, 2 quiet); KillBy - "dead" /
+    // "dead_all" (the reply 1 killed, 0 survived, -1 gone). false = not dispatched (an older SBKO_Helper.pex, or the VM not ready)
+    bool NarrateKnockOut(RE::FormID a_id, RE::FormID a_by, const char* a_kind, std::int32_t a_mode);
+    bool KillBy(RE::FormID a_id, RE::FormID a_killer, bool a_allowEssential, FloatReply a_reply);
 
     // ---- u7a ----
     bool FdcHit(RE::FormID a_id, const std::string& a_hit, bool a_deathOnly);                        // U4

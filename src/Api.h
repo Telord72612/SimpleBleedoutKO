@@ -10,7 +10,7 @@
 // SBKO's held set, answers at once, and hands the work to an SKSE task (TaskRelay).
 namespace SBKO::Api
 {
-    inline constexpr std::int32_t kApiVersion = 1;
+    inline constexpr std::int32_t kApiVersion = 2;   // 2.3.0: + KnockOut / WakeUp / GetKOType
     inline constexpr const char*  kScript     = "SBKO_API";
 
     bool RegisterPapyrus(RE::BSScript::IVirtualMachine* a_vm);
