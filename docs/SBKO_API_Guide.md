@@ -6,7 +6,8 @@ wake them again, or kill them, and SBKO tells your mod when each of those really
 SBKO then does everything else for you: the ragdoll, holding them down, the healing rules, the timer that wakes them, the coming-to,
 and - with SkyrimNet - what the AI and the people around them know about it.
 
-> **Needs:** SimpleBleedoutKO **2.3.0 or later** (`SBKO_API.ApiVersion()` returns **2**). Everything below is Papyrus.
+> **Needs:** SimpleBleedoutKO **2.3.0 or later** (`SBKO_API.ApiVersion()` returns **2**). The `"awake"` type (bring someone round)
+> needs **2.4.0** (`ApiVersion()` **3**). Everything below is Papyrus.
 
 ---
 
@@ -16,6 +17,7 @@ and - with SkyrimNet - what the AI and the people around them know about it.
 |---|---|
 | `SBKO_API.KnockOut(...)` | SBKO knocks the NPC out (or kills them - see "types") |
 | `SBKO_API.WakeUp(...)` | an NPC SBKO holds wakes up |
+| `SBKO_API.KnockOut(...)` with type `"awake"` | an NPC SBKO holds is **brought round**: awake at once, only briefly dazed (2.4.0) |
 | `SBKO_API.GetKOType(...)` | how SBKO holds them right now ("" = not knocked out by SBKO) |
 | `SBKO_API.Holds(...)` | True while SBKO holds them knocked out |
 
@@ -54,6 +56,10 @@ EndFunction
 
 Bool Function WakeUp(Actor akTarget) Global
     Return SBKO_API.WakeUp(akTarget, "MyMod")
+EndFunction
+
+Bool Function BringRound(Actor akTarget, Actor akBy, Int aiNarrateWake) Global   ; SBKO 2.4.0+ (ApiVersion 3)
+    Return SBKO_API.KnockOut(akTarget, akBy, "MyMod", "awake", 0.0, True, 0, aiNarrateWake)
 EndFunction
 
 String Function GetKOType(Actor akTarget) Global
@@ -108,6 +114,7 @@ The arguments, in order:
 | `"sleep"` | a deep magical sleep: a hit or talking to them wakes them |
 | `"dead"` | kills an ordinary NPC (refused for essential / protected NPCs) |
 | `"dead_all"` | kills essential / protected NPCs too - a quest that keeps them alive still wins |
+| `"awake"` | **brings round** an NPC SBKO holds (2.4.0) - see section 5. The aggressor is who brought them round |
 
 `KnockOut` answers at once: **True** = accepted, the knock-out lands on the next frame; **False** = refused right away. Either way, the
 `SBKO_KnockedOut` event follows with the real outcome and, on a refusal, the reason.
@@ -142,26 +149,36 @@ Event OnSBKOWokeUp(String asEventName, String asArg, Float afNum, Form akSender)
         Return
     EndIf
     If afNum >= 1.0
-        ; they are awake and free. asArg = "<reason>|MyMod": heal / timer / woken / api / load
+        ; they are awake and free. asArg = "<reason>|MyMod": heal / timer / woken / api / brought / load
+        ; a wake YOU asked for (WakeUp or "awake") adds a third part: "<reason>|<whose knock-out>|MyMod"
     Else
         ; SBKO lost them. asArg = "died|MyMod", "taken|MyMod" (another mod took them) or "gone|MyMod"
     EndIf
 EndEvent
 ```
 
-(`StringUtil` is SKSE's: `StringUtil.Split(asArg, "|")` gives the parts - `[0]` the type or reason, `[1]` the source.)
+(`StringUtil` is SKSE's: `StringUtil.Split(asArg, "|")` gives the parts - `[0]` the type or reason, `[1]` the source; on
+`SBKO_WokeUp`, `[2]` is who asked for the wake, when a mod did. The `"|MyMod"` test above matches both your knock-outs and the wakes
+you asked for.)
 
 ---
 
 ## 5. Step 4 - wake them, or finish them
 
 ```papyrus
-MyMod_SBKOGate.WakeUp(akNpc)                                                  ; -> SBKO_WokeUp "api|MyMod", 1
+MyMod_SBKOGate.WakeUp(akNpc)                                                  ; -> SBKO_WokeUp "api|MyMod|MyMod", 1
+MyMod_SBKOGate.BringRound(akNpc, Game.GetPlayer(), 1)                          ; -> SBKO_WokeUp "brought|MyMod|MyMod", 1
 MyMod_SBKOGate.KnockOut(akNpc, Game.GetPlayer(), "dead_all", 0.0, True, 0, 0)  ; -> SBKO_KnockedOut "dead_all|MyMod", 1
 ```
 
 - `WakeUp` returns True when SBKO holds them. If their knock-out is still landing, SBKO wakes them at its next check (within about
   1.5 s) - the event comes then.
+- **`WakeUp` vs `"awake"`.** `WakeUp` is a gentle wake: the full coming-to (three stages of confusion, about 3 minutes with SBKO's
+  defaults). `"awake"` **brings them round**: someone slapped, shook or splashed them awake, so only the last, short stage of the
+  coming-to runs (about 1 minute, mildly dazed), SBKO's line names who did it ("Lydia brings Zora round"), and the reason is
+  `brought`. Use it for your own "revive" / "bring to" feature; the hours, marks and narrate-KO arguments are ignored for it.
+- `"awake"` on someone SBKO does not hold is refused: `SBKO_KnockedOut "awake|MyMod|<reason>" 0` (e.g. "not knocked out by SBKO",
+  "she is already coming round"). On SBKO 2.3.0 it is refused as an unknown type - check `ApiVersion() >= 3` first.
 - A kill of someone SBKO holds sends **two** events: first `SBKO_WokeUp "died|…" 0` (SBKO lost them, the moment they die), then about a
   second later `SBKO_KnockedOut "dead_all|…" 1` (your kill is confirmed). Handle them in either order.
 
@@ -180,18 +197,27 @@ Either way, SBKO's own **prompt context** stays on while the NPC is down: Skyrim
 groan), what onlookers see, and - while they come to - that they are confused. For a `"choke"` it already says they are hoarse, with a
 vague memory of a hand around their throat. Your own lines should add what SBKO does not say, or the AI reads it twice.
 
+The one exception is `"awake"` with narrate wake **`0`**: that means *your mod tells this wake*. SBKO then sends no line **and** keeps
+its own coming-to context silent for that wake, so the AI reads only your version. Ship your own SkyrimNet `.prompt` in your own
+bundle (it can test SBKO's `SBKO_StateFaction` rank 1-3 = coming to, and your own state), or push a line from `SBKO_WokeUp`.
+With `1` / `2`, SBKO's prompt tells a sharp wake ("someone has just brought them round, alert, a little dazed").
+
 ---
 
 ## 7. Good to know
 
-- SBKO **refuses**: the player; a dead, unloaded or non-NPC target; children and riders; ghosts; summons; someone another mod already
+- SBKO **refuses**: (for `"awake"`) anyone SBKO does not hold, or who is already coming round; the player; a dead, unloaded or non-NPC target; children and riders; ghosts; summons; someone another mod already
   holds unconscious; a brawl; someone SBKO already holds (for the knock-out types); `"dead"` on an essential / protected NPC. The reason
   is in the event (and in SBKO's log).
 - Two `KnockOut` calls for the same NPC in the same moment: the second is refused ("already on its way").
 - An NPC who is not in memory when an event is sent (after a load, or deleted) comes with **no sender**.
 - If another mod takes the NPC (`"taken"`) and later hands them back still unconscious, SBKO holds them again as **its own** knock-out
   (source `SimpleBleedoutKO`).
-- A save made in the split second while a knock-out lands can lose that one `SBKO_KnockedOut` event.
+- A save made in the split second while a knock-out lands can lose that one `SBKO_KnockedOut` event. The same goes for `"awake"`:
+  a load right after the call can drop it with no answer, and a save made in the split second of the wake finishes, on load, as an
+  ordinary heal wake (`heal|…`, the full coming-to).
+- Several wake requests for the same NPC are all answered, in order: the first one wakes them; a later `"awake"` is refused with
+  "she is already coming round".
 - Your choices (type, narration, marks) are saved with the game.
 
 ---
@@ -203,7 +229,9 @@ Select an NPC in the console, then type:
 | Command | What to look for in `Documents/My Games/<game>/SKSE/SimpleBleedoutKO.log` |
 |---|---|
 | `sbko api combat ko1 wake1` | `[api] event SBKO_KnockedOut on 0x… ('combat\|console.api', 1)` |
-| `sbko api wake` | `[api] event SBKO_WokeUp on 0x… ('api\|console.api', 1)` |
+| `sbko api wake` | `[api] event SBKO_WokeUp on 0x… ('api\|console.api\|console.api', 1)` |
+| `sbko api awake` | `('brought\|console.api\|console.api', 1)` - you are the one who brought them round |
+| `sbko api awake wake0` | the same, with no SkyrimNet line and SBKO's coming-to context silent |
 | `sbko api type` | the type, or "" |
 | `sbko api dead_all` | `('dead_all\|console.api', 1)` |
 

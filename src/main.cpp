@@ -240,12 +240,20 @@
 //   1 / 0 = it did not happen + why) and SBKO_WokeUp ("reason|source", 1 awake: heal / timer / woken / api / load, 0 lost: died / taken /
 //   gone). The API's options ride on the entry (co-saved 'APIK'); NarrateKnockOut is the new knock-out line; the wake line obeys the
 //   caller's choice. Console: sbko api <type> [hours] [ko0-2] [wake0-2] [nomarks] | sbko api wake | sbko api type.
+// 2.4.0: KnockOut type "awake" (ApiVersion 3) - bring round an NPC SBKO holds: the aggressor = who brought her round, the
+//   coming-to starts at its LAST stage (about fStageSeconds of mild daze, not three stages), SBKO_WokeUp "brought|<KO source>|<the
+//   caller>" (an API wake now names its caller as a third field), refused = SBKO_KnockedOut "awake|<caller>|why" 0. narrateWake 0 =
+//   the caller tells this wake: no SkyrimNet line from SBKO and its coming-to text silent (SBKO_SleepFaction + 20; + 10 = the
+//   "brought round" text). Console: sbko api awake [wake0-2].
+//   Also: SkyrimNet hands back a page field the player never SAVED as absent (a field added to the page after the last save):
+//   once the page has been saved, such a field takes the page's own default (Settings.cpp kPageKeys = the yaml's defaultValue), never
+//   the ini's value; a page never saved leaves the ini files in charge (2.3.0's way).
 // NOTE: the v10 mod's Papyrus user log is `Logs/Script/User/SimpleBleedoutKO.N.log` - a different folder from this
 // DLL's `SKSE/SimpleBleedoutKO.log`, no clash.
 
 namespace
 {
-    constexpr REL::Version kVersion{ 2, 3, 0 };
+    constexpr REL::Version kVersion{ 2, 4, 0 };
 
     // "SE 1.5.97.0" / "AE 1.6.1170.0" / "VR 1.4.15.0" - the runtime this DLL was loaded into (REL::Module).
     std::string RuntimeName()
@@ -256,7 +264,7 @@ namespace
 
     std::string Banner()
     {
-        return std::format("SimpleBleedoutKO 2.3.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
+        return std::format("SimpleBleedoutKO 2.4.0 ({}, CommonLib MinLL 4.39.5 MIT) - knock-outs instead of bleedout: guarded unconscious, "
                            "heal / timer wake, combat-end heal guard, bash / mace knock-out, knock-out roll for ordinary NPCs + chance for followers / protected, the Sleep "
                            "spell, woken-to-talk narration, Injury Engine skin marks, SBKO_API; console 'sbko help' / 'sbkos' / 'sbkou' / 'sbkot'",
                            RuntimeName());
@@ -368,7 +376,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
     logger::info("==================================================");
     logger::info("{}", Banner());
-    logger::info("runtime {} {} - build 2.3.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
+    logger::info("runtime {} {} - build 2.4.0",REL::Module::IsVR() ? "VR" : (REL::Module::IsAE() ? "AE" : "SE"),
                  REL::Module::get().version().string());
     if (!kept.empty()) logger::info("{}", kept);
     logger::info("==================================================");

@@ -628,15 +628,52 @@ namespace SBKO::Settings
         constexpr const char* kPageName   = "SimpleBleedoutKO";
         constexpr const char* kPageFile   = "Data/SKSE/Plugins/SkyrimNet/config/plugins/SimpleBleedoutKO/settings.yaml";
         constexpr const char* kAbsent     = "\x01";   // "not on the page" (an EMPTY value is a real one: an emptied helmet list)
-        constexpr const char* kPageKeys[] = {
-            "bKnockOutFollowers", "bKnockOutProtected", "bKnockOutNormalNPCs", "fKnockOutChanceFollowers", "fKnockOutChanceProtected",
-            "fFollowerDeathChance", "bKnockedOutFollowersWait", "fNormalNPCKnockOutHealthPercent", "fRegenRate", "iBlockCombatEndHeal",
-            "bHealWakes", "fWakeHealthPercent", "fWakeAfterHoursMin", "fWakeAfterHoursMax", "bNotifications", "fWakeQuietPercent",
-            "fWakeNarrationCooldownSeconds", "bWokenToTalk", "bHitKnockOut", "bBashKnockOut", "bBluntKnockOut", "bSneakKnockOut",
-            "bLowHealthKnockOut", "fLowHealthKnockOutPercent", "bHelmetProtects", "sHelmetIgnorePlugins", "bHitKnockOutFollowers",
-            "bSleepSpell", "bSleepSpellFollowers", "bSleepWakeOnHit", "bSleepWakeOnTalk", "bSkinMarks", "bSkinMarksOnPlayer",
-            "bChokeMark", "bLootKnockedOut",
+        // 2.4.0: every page key with the page's OWN default (= defaultValue in the page yaml, same text as SkyrimNet saves). SkyrimNet
+        // hands back a field the player never saved as ABSENT (a field added to the page after the last save): once the page has been
+        // saved, such a field takes this default - what the menu shows - never the ini's value. Keep equal to the yaml's defaultValue list.
+        struct PageKey
+        {
+            const char* key;
+            const char* def;
         };
+        constexpr PageKey kPageKeys[] = {
+            { "bKnockOutFollowers", "true" },
+            { "bKnockOutProtected", "true" },
+            { "bKnockOutNormalNPCs", "true" },
+            { "fKnockOutChanceFollowers", "100" },
+            { "fKnockOutChanceProtected", "100" },
+            { "fFollowerDeathChance", "0" },
+            { "bKnockedOutFollowersWait", "true" },
+            { "fNormalNPCKnockOutHealthPercent", "15" },
+            { "fRegenRate", "0.1" },
+            { "iBlockCombatEndHeal", "2 - Everyone protected" },
+            { "bHealWakes", "true" },
+            { "fWakeHealthPercent", "25" },
+            { "fWakeAfterHoursMin", "6" },
+            { "fWakeAfterHoursMax", "12" },
+            { "bNotifications", "true" },
+            { "fWakeQuietPercent", "0" },
+            { "fWakeNarrationCooldownSeconds", "0" },
+            { "bWokenToTalk", "true" },
+            { "bHitKnockOut", "true" },
+            { "bBashKnockOut", "true" },
+            { "bBluntKnockOut", "true" },
+            { "bSneakKnockOut", "true" },
+            { "bLowHealthKnockOut", "true" },
+            { "fLowHealthKnockOutPercent", "10" },
+            { "bHelmetProtects", "true" },
+            { "sHelmetIgnorePlugins", "KSWigsSMP.esp, Xing SMP Hairs and Wigs - Dint999.esp, [ELLE] Roca.esp, [ELLE] Warrior.esp, [ELLE] Knight Elaine.esp, [ELLE] SK Shinobi.esp, DreadGirl.esp, Skyrim On Skooma.esp" },
+            { "bHitKnockOutFollowers", "true" },
+            { "bSleepSpell", "true" },
+            { "bSleepSpellFollowers", "true" },
+            { "bSleepWakeOnHit", "true" },
+            { "bSleepWakeOnTalk", "true" },
+            { "bSkinMarks", "true" },
+            { "bSkinMarksOnPlayer", "true" },
+            { "bChokeMark", "true" },
+            { "bLootKnockedOut", "true" },
+        };
+        constexpr const char* kPageDefaultNote = " (the page's default - not saved yet)";
 
         using PageGet = std::function<std::optional<std::string>(const char*)>;
 
@@ -705,14 +742,35 @@ namespace SBKO::Settings
                 } catch (...) {
                 }
             }
-            std::vector<std::pair<const char*, std::string>> vals;
-            std::string                                       sig = on ? "on" : "off";
+            struct PageVal
+            {
+                const char* name;
+                std::string val;
+                bool        isDefault;
+            };
+            std::vector<PageVal> vals;
+            std::string          sig = on ? "on" : "off";
+            int                  defaults = 0;
             if (on) {
-                for (const char* k : kPageKeys) {
-                    const auto s = a_get(k);
+                // 2.4.0: the page counts as SAVED when SkyrimNet gives back any of its values; then a missing field = the page's default.
+                // Nothing saved yet = the ini files keep every value (2.3.0's way: an upgrade never overrides a customised ini unasked).
+                std::vector<std::optional<std::string>> got;
+                bool saved = a_get("bUseThisPage").has_value();
+                for (const auto& k : kPageKeys) {
+                    got.push_back(a_get(k.key));
+                    if (got.back()) saved = true;
+                }
+                for (std::size_t i = 0; i < std::size(kPageKeys); ++i) {
+                    std::optional<std::string> s = got[i];
+                    bool isDef = false;
+                    if (!s && saved) {
+                        s     = std::string(kPageKeys[i].def);
+                        isDef = true;
+                        ++defaults;
+                    }
                     sig += '|';
                     sig += s ? *s : std::string(kAbsent);
-                    if (s) vals.emplace_back(k, *s);
+                    if (s) vals.push_back(PageVal{ kPageKeys[i].key, *s, isDef });
                 }
             }
             if (sig == g_lastPageSig) return nullptr;   // nothing changed since the last read
@@ -723,11 +781,11 @@ namespace SBKO::Settings
             v.chanceKO = g_iniChanceKO;   // before Load's rule: the page may turn ordinary NPCs back on
             int         applied = 0;
             std::string shown;
-            for (const auto& [name, val] : vals) {
+            for (const auto& [name, val, isDef] : vals) {
                 if (_stricmp(name, "sHelmetIgnorePlugins") == 0 && val.empty()) {   // an emptied list = no plugin ignored
                     v.helmetIgnorePlugins.clear();
                     ++applied;
-                    shown += std::format("{}{} = (empty)", shown.empty() ? "" : " | ", name);
+                    shown += std::format("{}{} = (empty){}", shown.empty() ? "" : " | ", name, isDef ? kPageDefaultNote : "");
                     continue;
                 }
                 if (val.empty()) continue;
@@ -744,7 +802,7 @@ namespace SBKO::Settings
                     const std::string valUse = divisor != 1.0 ? std::format("{}", std::stod(val) / divisor) : val;
                     if (ApplyKey(v, key, valUse, "SkyrimNet page") == Applied::kOk) {
                         ++applied;
-                        shown += std::format("{}{} = {}", shown.empty() ? "" : " | ", name, val);
+                        shown += std::format("{}{} = {}{}", shown.empty() ? "" : " | ", name, val, isDef ? kPageDefaultNote : "");
                     }
                 } catch (...) {
                     logger::warn("[settings] SkyrimNet page: bad value for {}: '{}' - the ini's value kept", name, val);
@@ -761,8 +819,10 @@ namespace SBKO::Settings
             g_kept.push_back(std::move(nv));
             g_cur.store(np, std::memory_order_release);
             if (on)
-                logger::info("[settings] SkyrimNet page ({}, {}{}): ON - its {} value(s) win over the ini files: {}", a_why, a_from,
-                             first ? ", first read" : ", changed", applied, shown.empty() ? std::string("(none saved yet)") : shown);
+                logger::info("[settings] SkyrimNet page ({}, {}{}): ON - its {} value(s) win over the ini files{}: {}", a_why, a_from,
+                             first ? ", first read" : ", changed", applied,
+                             defaults ? std::format(" ({} of them the page's default: fields not saved yet)", defaults) : std::string(),
+                             shown.empty() ? std::string("(none saved yet - the ini files' values)") : shown);
             else
                 logger::info("[settings] SkyrimNet page ({}, {}{}): OFF (Use this page) - SBKO_Setting.ini / SimpleBleedoutKO.ini are used", a_why,
                              a_from, first ? ", first read" : ", changed");

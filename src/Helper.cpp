@@ -271,6 +271,14 @@ namespace SBKO::Helper
                                            kWhat, FloatOf(std::move(a_reply)));
     }
 
+    bool NarrateBroughtRound(RE::FormID a_id, RE::FormID a_by, bool a_notify, std::int32_t a_mode)
+    {
+        return VmCall::StaticIfPresent(kScript, "NarrateBroughtRound",
+                                       RE::MakeFunctionArguments(AsInt(a_id), AsInt(a_by), static_cast<std::int32_t>(a_notify ? 1 : 0),
+                                                                 static_cast<std::int32_t>(a_mode)),
+                                       kWhat);
+    }
+
     bool DedIsDowned(RE::FormID a_id, FloatReply a_reply)
     {
         return VmCall::StaticIfPresentThen("SBKO_DeD", "IsDowned", RE::MakeFunctionArguments(AsInt(a_id)),

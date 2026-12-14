@@ -498,6 +498,9 @@ namespace SBKO::Knockout
             bool          apiMarks     = true;
             RE::FormID    apiAggressor = 0;
             const char*   wakeCode     = nullptr;
+            RE::FormID    wakeBy       = 0;    // 2.4.0: who brought her round ("awake")
+            std::int8_t   broughtNarrate = -1; // 2.4.0: the awake request's wake line (-1 SBKO's setting, 0 none, 1 / 2); narrateWake untouched
+            std::string   wakeSource;          // 2.4.0: the wake request's source (the wake event's third field)
         };
 
         // u7a (U7): the entry's knock-out class (Entry::cls - the u8 STAT v4 has always saved; 0 = every older kind)
@@ -615,6 +618,9 @@ namespace SBKO::Knockout
         constexpr RE::FormID   kSleepProjectileLocal = 0x809;   // u6f: the spell's touch projectile - its own hit never wakes the sleeper
         constexpr std::int32_t kSleepSeen         = 2;   // SBKO_SleepFaction rank: put to sleep, she detected the caster at the cast
         constexpr std::int32_t kSleepUnseen       = 1;   //                         put to sleep, she did not
+        constexpr std::int32_t kSleepBrought      = 10;  // 2.4.0: SBKO_SleepFaction rank + 10 = brought round (SBKO_API.KnockOut "awake"):
+        constexpr std::int32_t kSleepCallerWake   = 20;  //   0797's "brought round" text; + 20 = the caller tells this wake (0797 silent).
+                                                         //   The kind (0 / 1 / 2 / 3) stays underneath; SBKO_Helper.SleepMarkOf strips it
         constexpr std::int32_t kSleepChoked       = 3;   // u7a (U7): CHOKED unconscious (VRTE's take-over) - the prompts' marker ONLY: the
                                                          //   entry's sleepMark stays 0 (a choke is not the Sleep spell's light class)
         RE::BGSKeyword*         g_sleepKeyword = nullptr;
@@ -650,7 +656,16 @@ namespace SBKO::Knockout
         // TakeOver says "already pending" (its seconds kept if larger). Erased by the task AFTER SyncCount put her in g_watch (no gap).
         std::unordered_map<RE::FormID, float> g_takeOverPending;
         std::unordered_set<RE::FormID>                g_apiPending;     // 2.3.0 (g_watchMtx): a KnockOut accepted, its task not run yet
-        std::unordered_map<RE::FormID, std::string>   g_apiWakeQueue;   // 2.3.0 (g_watchMtx): WakeUp asks, done at a settled moment
+        struct ApiWakeAsk   // 2.4.0: one wake request (WakeUp = gentle; KnockOut "awake" = brought round)
+        {
+            std::uint64_t seq = 0;         // its own number: answered exactly once (ApiWakeRunOne), never replaced by a later ask
+            std::string source;
+            bool        brought = false;   // "awake": the coming-to's LAST stage only (about fStageSeconds of mild daze)
+            RE::FormID  by      = 0;       // who brought her round (SBKO's wake line names them)
+            std::int8_t narrate = -1;      // "awake": the wake line -1 SBKO's setting, 0 none + SBKO's coming-to text silent, 1 out loud, 2 quiet
+        };
+        std::unordered_map<RE::FormID, std::vector<ApiWakeAsk>> g_apiWakeQueue;   // 2.3.0 (g_watchMtx): wake asks, done at a settled moment;
+        std::uint64_t                                 g_apiWakeSeq = 0;   // 2.4.0: every ask kept in order of arrival (never reset: a stale task finds nothing)
         // g_chokeLoose (g_mtx; co-saved in 'CHOK'): a choke the player let go of with NO take-over (before the passout, or SBKO declined) - the
         // seconds held + the game hour, for build 3's (lighter) neck mark. One per NPC (a new release replaces it); dropped at her death.
         struct ChokeLoose
@@ -1401,7 +1416,7 @@ namespace SBKO::Knockout
         // ==== 2.3.0: the knock-out API's kinds and SBKO's two events =====================================================================
         enum ApiType : std::uint8_t
         {
-            kApiNone = 0, kApiBleedout = 1, kApiCombat = 2, kApiChoke = 3, kApiSleep = 4, kApiDead = 5, kApiDeadAll = 6
+            kApiNone = 0, kApiBleedout = 1, kApiCombat = 2, kApiChoke = 3, kApiSleep = 4, kApiDead = 5, kApiDeadAll = 6, kApiAwake = 7
         };
 
         std::uint8_t ParseApiType(std::string_view a_s)
@@ -1414,6 +1429,7 @@ namespace SBKO::Knockout
             if (s == "sleep") return kApiSleep;
             if (s == "dead") return kApiDead;
             if (s == "dead_all") return kApiDeadAll;
+            if (s == "awake") return kApiAwake;   // 2.4.0
             return kApiNone;
         }
 
@@ -1426,6 +1442,7 @@ namespace SBKO::Knockout
                 case kApiSleep: return "sleep";
                 case kApiDead: return "dead";
                 case kApiDeadAll: return "dead_all";
+                case kApiAwake: return "awake";
                 default: return "unknown";
             }
         }
@@ -1712,6 +1729,7 @@ namespace SBKO::Knockout
 
         constexpr std::int32_t kNarrateNone  = -1;
         constexpr std::int32_t kNarrateHeal  = -2;
+        constexpr std::int32_t kNarrateBrought = -3;   // 2.4.0: SBKO_API.KnockOut "awake" - NarrateBroughtRound
         static_assert(static_cast<std::size_t>(Call::Kind::kCount) <= kPerfKinds);
 
         // u2c P1: the PERF line's names
@@ -1748,6 +1766,7 @@ namespace SBKO::Knockout
 
         void OnKnockOutReply(RE::FormID a_id, std::uint64_t a_serial, bool a_ok, float a_value);
         void OnWakeDone(RE::FormID a_id, std::uint64_t a_serial, std::int32_t a_narrate);
+        void ApiRefused(RE::FormID a_id, std::uint8_t a_type, const std::string& a_source, const std::string& a_why);   // 2.4.0
         void OnKnockOutUReply(RE::FormID a_id, std::uint64_t a_serial, bool a_ok, float a_value);
         void OnPotionsOffReply(RE::FormID a_id, std::uint64_t a_episode, bool a_ok, std::int32_t a_mask);
         void OnGuardReply(RE::FormID a_id, std::uint64_t a_episode, bool a_ok, std::int32_t a_packed);
@@ -1826,6 +1845,7 @@ namespace SBKO::Knockout
             const bool  notify   = Settings::Get().notify;
             const float wakeFrac = Settings::Get().wakeHealthFraction;   // u2d
             std::unordered_set<RE::FormID> koFailed;   // U1: a KnockOutU that was not dispatched -> skip its PotionsOff / Guard
+            std::unordered_set<RE::FormID> wakeFailed; // 2.4.0: a wake that was not dispatched -> skip its SleepFaction marker
             for (auto& c : a_calls) {
                 // u2c P1: counted by kind (fix round 1: an attach is counted only when it really reaches the engine - below)
                 if (const auto k = static_cast<std::size_t>(c.kind); k < kPerfKinds && c.kind != Call::Kind::kAttachFoot)
@@ -1861,6 +1881,7 @@ namespace SBKO::Knockout
                                                              TaskRelay::Add([id, serial, narrateHours] { OnWakeDone(id, serial, narrateHours); });
                                                          });
                         if (!sent) {
+                            wakeFailed.insert(id);   // 2.4.0
                             // m1b (m-4): nothing woke her - back to DOWN (same saved HealRate), the checks go on
                             {
                                 std::scoped_lock lk(g_mtx);
@@ -1890,6 +1911,7 @@ namespace SBKO::Knockout
                         break;
                     case Call::Kind::kSleepMark:   // u6c: the marker; u6d fix 2: NEVER the HUD line here - it is
                                                    // sent by OnKnockOutUReply once KnockOutU really knocked her out (not a declined one)
+                        if (wakeFailed.contains(c.id)) break;   // 2.4.0: the wake did not happen - its marker neither
                         if (!koFailed.contains(c.id) || c.rank <= 0) {
                             if (!Helper::SetSleepMark(c.id, c.rank, false))
                                 logger::warn("[KO] {} SetSleepMark (rank {}) was NOT dispatched - the Sleep spell's wake-prompt marker is not "
@@ -2033,21 +2055,28 @@ namespace SBKO::Knockout
                         const RE::FormID    id           = c.id;
                         const std::uint64_t serial       = c.serial;
                         const std::int32_t  narrateCode  = straight ? c.narrate : (c.timer ? c.hoursOut : kNarrateNone);
+                        const std::int32_t  startRank    = c.rank > 0 ? c.rank : kRankComingTo;   // 2.4.0: a brought-round wake: the last stage
                         const float wakeHp = WakeHealthTarget(id);   // u2d
-                        const bool sent = Helper::FinishWake(id, c.healRate, kRankComingTo, c.mask, false, wakeHp, wakeFrac,
+                        const bool sent = Helper::FinishWake(id, c.healRate, startRank, c.mask, false, wakeHp, wakeFrac,
                                                              [id, serial, narrateCode] {
                                                                  TaskRelay::Add([id, serial, narrateCode] { OnWakeDone(id, serial, narrateCode); });
                                                              });
                         if (!sent) {
                             // nothing woke her - back to UNCONSCIOUS (same saved values), the checks go on (U2b: a u2a window
                             // leftover goes back to WINDOW - the next check tries the finish again)
+                            wakeFailed.insert(id);   // 2.4.0
+                            std::string broughtFor;  // 2.4.0: a brought-round ask is answered (refused) - it is not retried
                             {
                                 std::scoped_lock lk(g_mtx);
                                 if (auto it = g_map.find(id); it != g_map.end() && it->second.serial == serial &&
                                                               it->second.state == State::kComingTo) {
                                     Entry& e       = it->second;
                                     e.state        = e.leftoverWake ? State::kWindow : State::kUnconscious;
+                                    if (e.wakeCode && std::string_view(e.wakeCode) == "brought") broughtFor = e.wakeSource;
                                     e.wakeCode     = nullptr;   // 2.3.0
+                                    e.wakeBy       = 0;         // 2.4.0
+                                    e.broughtNarrate = -1;
+                                    e.wakeSource.clear();
                                     e.awaitingWake = false;
                                     e.comingToRank = 0;
                                     e.stageSeconds = 0.0f;
@@ -2057,6 +2086,8 @@ namespace SBKO::Knockout
                             }
                             logger::warn("[KO] {} FinishWake was NOT dispatched (wanted: {}) - she is UNCONSCIOUS again, the checks "
                                          "go on", c.who, c.reason);
+                            if (!broughtFor.empty())
+                                ApiRefused(id, kApiAwake, broughtFor, "SBKO could not run the wake (SBKO_Helper.FinishWake not dispatched)");
                             break;
                         }
                         logger::info("[KO] {} RECOVERED -- {} (FinishWake: Health to at least {} ({}% of max, never lowered), "
@@ -2065,7 +2096,7 @@ namespace SBKO::Knockout
                                      std::lround(wakeFrac * 100.0f),
                                      c.healRate >= 0.0f ? std::format("back to {:.4f}", c.healRate)
                                                         : std::string("back to her BASE value (-2.0)"),
-                                     c.mask, kRankComingTo);
+                                     c.mask, startRank);
                         break;   // u2c fix 6: the parity line runs in OnWakeDone, after FinishWake (it raced it here)
                     }
                     case Call::Kind::kRestoreU:
@@ -2227,6 +2258,9 @@ namespace SBKO::Knockout
             e.apiMarks        = true;
             e.apiAggressor    = 0;
             e.wakeCode        = nullptr;
+            e.wakeBy          = 0;   // 2.4.0
+            e.broughtNarrate  = -1;
+            e.wakeSource.clear();
             e.recoverHours    = RollHours();
             e.dispatchHours   = HoursNow();
             e.koHours         = e.dispatchHours;   // refined to the reply's moment in OnKnockOutUReply
@@ -2356,6 +2390,28 @@ namespace SBKO::Knockout
 
         // v10 WakeUp (psc:127-156), the C++ half. `a_cppPct` < 0 = health not read. `a_timer` = the game-hour timer woke
         // her (M1c: narrated, `a_hoursOut` game hours out); otherwise the heal check did.
+        // 2.4.0: the SBKO_SleepFaction kind of her knock-out (the prompts' marker): 3 choked, 2 / 1 the Sleep spell, 0 any other
+        std::int32_t SleepKindOf(const Entry& e) { return e.cls == kClsChoke ? kSleepChoked : (std::max)(0, e.sleepMark); }
+
+        // 2.4.0: every wake start writes the plain kind, so a "brought round" flag (+10 / +20) a save caught mid-wake never outlives it.
+        // The same value as before in every other case (a non-member is left alone by the script).
+        // An ORPHAN adoption (sleepMark / cls unknown: 0) keeps the kind her live marker already holds (read here, flag stripped);
+        // -1 = an orphan who has no marker (nothing to keep). Main thread (every caller of the Begin*Wake functions).
+        std::int32_t WakeKindOf(const Entry& e, RE::FormID a_id)
+        {
+            if (!e.orphan) return SleepKindOf(e);
+            auto*              a = RE::TESForm::LookupByID<RE::Actor>(a_id);
+            const std::int32_t r = (a && g_sleepFaction) ? a->GetFactionRank(g_sleepFaction, false) : -1;
+            return r < 0 ? -1 : r % 10;
+        }
+
+        void PushWakeMark(const Entry& e, RE::FormID a_id, std::vector<Call>& a_calls)
+        {
+            if (!g_sleepFaction) return;
+            const std::int32_t kind = WakeKindOf(e, a_id);
+            if (kind >= 0) a_calls.push_back(Call{ .kind = Call::Kind::kSleepMark, .id = a_id, .rank = kind, .who = e.who });
+        }
+
         void BeginWake(Entry& e, RE::FormID a_id, std::string a_reason, float a_cppPct, bool a_timer, std::int32_t a_hoursOut,
                        std::vector<Call>& a_calls)
         {
@@ -2374,6 +2430,7 @@ namespace SBKO::Knockout
                                     .reason   = std::move(a_reason),
                                     .timer    = a_timer,
                                     .hoursOut = a_hoursOut });
+            PushWakeMark(e, a_id, a_calls);   // 2.4.0
         }
 
         // U1 T6b: the time wake of an UNCONSCIOUS NPC. FinishWake + (SBKO excluded her) Unguard + the graph listener off.
@@ -2399,6 +2456,7 @@ namespace SBKO::Knockout
                                     .timer    = true,
                                     .hoursOut = a_hoursOut,
                                     .mask     = (std::max)(0, e.potionMask) });
+            PushWakeMark(e, a_id, a_calls);   // 2.4.0
             if (e.severExcluded) {
                 a_calls.push_back(Call{ .kind = Call::Kind::kSeverUnguard, .id = a_id, .who = e.who, .packed = e.severPacked });
                 e.severExcluded = false;
@@ -2431,6 +2489,7 @@ namespace SBKO::Knockout
                                     .mask     = (std::max)(0, e.potionMask),
                                     .narrate  = a_narrate,
                                     .flags    = a_clearNoBleedout ? 1 : 0 });
+            PushWakeMark(e, a_id, a_calls);   // 2.4.0 (a brought-round wake turns this call into kind + 10 / + 20)
             if (e.severExcluded) {
                 a_calls.push_back(Call{ .kind = Call::Kind::kSeverUnguard, .id = a_id, .who = e.who, .packed = e.severPacked });
                 e.severExcluded = false;
@@ -3612,6 +3671,8 @@ namespace SBKO::Knockout
             const char*  wakeCode = nullptr;   // 2.3.0
             std::string  evSource;
             std::int32_t ovr = -1;             // the API's own wake narration (-1 = SBKO's settings)
+            RE::FormID   wakeBy = 0;           // 2.4.0
+            std::string  wakeSource;
             {
                 std::scoped_lock lk(g_mtx);
                 auto             it = g_map.find(a_id);
@@ -3626,16 +3687,24 @@ namespace SBKO::Knockout
                 wakeCode = it->second.wakeCode;
                 evSource = SourceOf(it->second);
                 ovr      = it->second.narrateWake;
+                wakeBy     = it->second.wakeBy;
+                wakeSource = it->second.wakeSource;
+                if (a_narrate == kNarrateBrought) ovr = it->second.broughtNarrate;   // 2.4.0: the awake request's choice
             }
             logger::info("[KO] {} {} finished (coming to: stage {})", who,
-                         !unc ? "WakeUp" : "FinishWake", kRankComingTo);
+                         !unc ? "WakeUp" : "FinishWake", a_narrate == kNarrateBrought ? 1 : kRankComingTo);
             {   // u2c fix 6: the parity line AFTER the wake (at dispatch it raced FinishWake's +50)
                 auto*       aw  = RE::TESForm::LookupByID<RE::Actor>(a_id);
                 const float now = aw ? HealthFractionMax(aw) : kNoRead;
                 Parity("after the wake", a_id, who, now);
             }
             const bool notify = Settings::Get().notify;
-            if (a_narrate > 0) {   // M1c: a timer wake - narrated after the wake, so she is already up when it is told
+            if (a_narrate == kNarrateBrought) {   // 2.4.0: brought round (SBKO_API.KnockOut "awake")
+                const std::int32_t mode = !Helper::SkyrimNetPresent() ? 0 : ovr >= 0 ? ovr : WakeNarrationMode();
+                const bool         sent = Helper::NarrateBroughtRound(a_id, wakeBy, notify, mode < 0 ? 0 : mode);
+                logger::info("[KO] {} NarrateBroughtRound(by 0x{:08X}, notify {}, narrate {} = {}) {}", who, wakeBy, notify ? 1 : 0, mode,
+                             NarrateModeName(mode), sent ? "dispatched" : "NOT dispatched (an older SBKO_Helper.pex?)");
+            } else if (a_narrate > 0) {   // M1c: a timer wake - narrated after the wake, so she is already up when it is told
                 const std::int32_t mode = !Helper::SkyrimNetPresent() ? 0 : ovr >= 0 ? ovr : WakeNarrationMode();   // 2.2.0 / 2.3.0 the API's choice
                 const bool         sent = Helper::NarrateWake(a_id, a_narrate, notify, mode < 0 ? 0 : mode);
                 logger::info("[KO] {} NarrateWake(hours {}, notify {}, narrate {} = {}) {}", who, a_narrate, notify ? 1 : 0, mode,
@@ -3655,7 +3724,8 @@ namespace SBKO::Knockout
             }
             // 2.3.0: SBKO's wake event - she is up and free
             const char* why = wakeCode ? wakeCode : a_narrate > 0 ? "timer" : a_narrate == kNarrateHeal ? "heal" : "other";
-            SendSbkoEvent(a_id, "SBKO_WokeUp", std::format("{}|{}", why, evSource), 1.0f);
+            SendSbkoEvent(a_id, "SBKO_WokeUp",
+                          std::format("{}|{}{}", why, evSource, wakeSource.empty() ? std::string() : "|" + wakeSource), 1.0f);   // 2.4.0: + who asked
         }
 
         // ---- relayed sink work -----------------------------------------------------------------------------------------
@@ -4832,8 +4902,9 @@ namespace SBKO::Knockout
         // 2.3.0 the API wake: tried at once and at the end of every check until it lands. true = done (woken now, or nothing left
         // to do: awake / dead / let go - those send their own events), false = not yet (her knock-out has not landed, or a call of SBKO's
         // is running). The SkyrimNet line is the timer's ("wakes up after N hours"), never "healed". Task context, no lock held.
-        bool ApiWakeTry(RE::FormID a_id, const std::string& a_source)
+        bool ApiWakeTry(RE::FormID a_id, const ApiWakeAsk& a_ask)
         {
+            const std::string& a_source = a_ask.source;
             if (!g_gameReady.load()) return false;
             auto*             a   = RE::TESForm::LookupByID<RE::Actor>(a_id);
             const float       pct = a ? HealthFractionMax(a) : kNoRead;
@@ -4843,8 +4914,10 @@ namespace SBKO::Knockout
             {
                 std::scoped_lock lk(g_mtx);
                 const auto       it = g_map.find(a_id);
-                if (it == g_map.end() || it->second.state == State::kComingTo)
+                if (it == g_map.end())
                     why = "SBKO does not hold her (awake, dead or let go)";
+                else if (it->second.state == State::kComingTo)
+                    why = "she is already coming round";
                 else if (it->second.releasing)
                     why = "SBKO is letting her go to another mod";
                 else if (it->second.state == State::kEntering || it->second.holdInFlight || it->second.healthInFlight || it->second.awaitingWake) {
@@ -4854,34 +4927,87 @@ namespace SBKO::Knockout
                     Entry&             e     = it->second;
                     const std::int32_t hours = (std::max)(1, static_cast<std::int32_t>(std::lround(HoursNow() - e.koHours)));
                     who                      = e.who;
-                    e.wakeCode               = "api";
-                    BeginStraightWake(e, a_id, std::format("woken by {} (SBKO_API.WakeUp)", a_source), pct, hours, false, calls);
+                    e.wakeCode               = a_ask.brought ? "brought" : "api";
+                    e.wakeSource             = a_source;
+                    e.wakeBy                 = a_ask.by;
+                    if (a_ask.brought) e.broughtNarrate = a_ask.narrate;   // 2.4.0: the awake request's own choice for this wake
+                    BeginStraightWake(e, a_id,
+                                      a_ask.brought ? std::format("brought round by {} (SBKO_API.KnockOut awake)", a_source)
+                                                    : std::format("woken by {} (SBKO_API.WakeUp)", a_source),
+                                      pct, a_ask.brought ? kNarrateBrought : hours, false, calls);
+                    if (a_ask.brought) {   // 2.4.0: a sharp wake - the coming-to starts at its LAST stage
+                        e.comingToRank = 1;
+                        // 0797: "brought round" (+10), or silent when the caller tells this wake (+20); the kind (PushWakeMark's) stays under
+                        const std::int32_t flag   = a_ask.narrate == 0 ? kSleepCallerWake : kSleepBrought;
+                        bool               marked = false;
+                        for (auto& c : calls) {
+                            if (c.id != a_id) continue;
+                            if (c.kind == Call::Kind::kStraightWake) c.rank = 1;
+                            if (c.kind == Call::Kind::kSleepMark) {
+                                c.rank += flag;
+                                marked = true;
+                            }
+                        }
+                        if (!marked && g_sleepFaction)   // an orphan with no marker: kind 0
+                            calls.push_back(Call{ .kind = Call::Kind::kSleepMark, .id = a_id, .rank = flag, .who = e.who });
+                    }
                     SyncCount();
                 }
             }
             if (!why.empty()) {
-                logger::info("[api] WakeUp 0x{:08X} from {} - {}", a_id, a_source, why);
+                logger::info("[api] {} 0x{:08X} from {} - {}", a_ask.brought ? "awake" : "WakeUp", a_id, a_source, why);
+                if (done && a_ask.brought) ApiRefused(a_id, kApiAwake, a_source, why);   // the requester hears back (its source in the event)
                 return done;
             }
-            logger::info("[api] {} WAKE-UP FROM {} (SBKO_API.WakeUp) - FinishWake dispatched", who, a_source);
+            logger::info("[api] {} {} FROM {} ({}) - FinishWake dispatched", who, a_ask.brought ? "BROUGHT ROUND" : "WAKE-UP", a_source,
+                         a_ask.brought ? "SBKO_API.KnockOut awake" : "SBKO_API.WakeUp");
             Run(calls);
             return true;
         }
 
-        // the end of every check, no lock of ours held: the WakeUp asks that were not done yet
+        // 2.4.0: queue one wake ask (any thread) - its number comes back for the task that tries it at once
+        std::uint64_t ApiWakeQueue(RE::FormID a_id, ApiWakeAsk a_ask)
+        {
+            std::scoped_lock lk(g_watchMtx);
+            a_ask.seq = ++g_apiWakeSeq;
+            g_apiWakeQueue[a_id].push_back(a_ask);
+            return a_ask.seq;
+        }
+
+        // 2.4.0: try ONE ask (main thread only - the relay task, or the check's pass): if it is still queued, try it; once answered (woken
+        // or refused for good) it is removed. Only this function removes an ask, and only on the main thread, so no ask is answered twice;
+        // the natives only ADD asks (several for one NPC are kept in order: every request hears back). A load clears the queue.
+        void ApiWakeRunOne(RE::FormID a_id, std::uint64_t a_seq)
+        {
+            ApiWakeAsk ask;
+            {
+                std::scoped_lock lk(g_watchMtx);
+                const auto q = g_apiWakeQueue.find(a_id);
+                if (q == g_apiWakeQueue.end()) return;
+                const auto a = std::find_if(q->second.begin(), q->second.end(), [a_seq](const ApiWakeAsk& x) { return x.seq == a_seq; });
+                if (a == q->second.end()) return;   // already answered (the other runner got there first) or dropped by a load
+                ask = *a;
+            }
+            if (!ApiWakeTry(a_id, ask)) return;   // not yet: kept for the next check
+            std::scoped_lock lk(g_watchMtx);
+            if (const auto q = g_apiWakeQueue.find(a_id); q != g_apiWakeQueue.end()) {
+                std::erase_if(q->second, [a_seq](const ApiWakeAsk& x) { return x.seq == a_seq; });
+                if (q->second.empty()) g_apiWakeQueue.erase(q);
+            }
+        }
+
+        // the end of every check, no lock of ours held: the wake asks that were not done yet, oldest first
         void ApiWakePass()
         {
-            std::vector<std::pair<RE::FormID, std::string>> asks;
+            std::vector<std::pair<RE::FormID, std::uint64_t>> asks;
             {
                 std::scoped_lock lk(g_watchMtx);
                 if (g_apiWakeQueue.empty()) return;
-                asks.assign(g_apiWakeQueue.begin(), g_apiWakeQueue.end());
+                for (const auto& [id, list] : g_apiWakeQueue)
+                    for (const auto& a : list) asks.emplace_back(id, a.seq);
             }
-            for (const auto& [id, src] : asks) {
-                if (!ApiWakeTry(id, src)) continue;
-                std::scoped_lock lk(g_watchMtx);
-                g_apiWakeQueue.erase(id);
-            }
+            std::sort(asks.begin(), asks.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+            for (const auto& [id, seq] : asks) ApiWakeRunOne(id, seq);
         }
 
         // the KnockOut native's decision (a Papyrus thread, or the console's): reads + g_watchMtx only - never g_mtx, never a VM call
@@ -4893,7 +5019,7 @@ namespace SBKO::Knockout
             const RE::FormID   id   = a_target ? a_target->GetFormID() : 0;
             std::string        why;
             if (!type)
-                why = std::format("unknown type '{}' (bleedout, combat, choke, sleep, dead, dead_all)", a_type);
+                why = std::format("unknown type '{}' (bleedout, combat, choke, sleep, dead, dead_all, awake)", a_type);
             else if (!g_gameReady.load())
                 why = "no game is ready (a load is running)";
             else if (const int hp = Helper::PresentCached(); hp != 1)
@@ -4910,6 +5036,8 @@ namespace SBKO::Knockout
                 why = "not an NPC (no ActorTypeNPC - a creature)";
             else if (const char* cr = ChildOrRider(a_target))
                 why = cr;
+            else if (type == kApiAwake && !Watched(id))   // 2.4.0
+                why = "not knocked out by SBKO (nothing to wake)";
             else if (IsGhost(a_target))   // the guards of SBKO's own hit / sleep paths
                 why = "a ghost";
             else if (a_target->IsCommandedActor())
@@ -4921,7 +5049,7 @@ namespace SBKO::Knockout
                 why = "already unconscious by another mod's hand";
             else if (g_brawlFaction && a_target->GetFactionRank(g_brawlFaction, false) >= 0)
                 why = "in a brawl";
-            else if (type != kApiDead && type != kApiDeadAll && (Watched(id) || TakeOverPending(id) || ApiPending(id)))
+            else if (type != kApiDead && type != kApiDeadAll && type != kApiAwake && (Watched(id) || TakeOverPending(id) || ApiPending(id)))
                 why = "already knocked out by SBKO";
             else if (type == kApiDead && IsProtectedOrEssential(a_target))
                 why = "essential / protected - 'dead' kills ordinary NPCs only ('dead_all' kills them too)";
@@ -4931,7 +5059,7 @@ namespace SBKO::Knockout
                 TakenKind kind = TakenKind::kNone;
                 if (const char* t = TakenBy(a_target, kind)) why = std::format("taken by another mod ({})", t);
             }
-            if (why.empty() && type != kApiDead && type != kApiDeadAll) {   // reserved until its task ran (Holds() says True)
+            if (why.empty() && type != kApiDead && type != kApiDeadAll && type != kApiAwake) {   // reserved until its task ran (Holds() says True)
                 std::scoped_lock lk(g_watchMtx);
                 if (!g_apiPending.insert(id).second) why = "a KnockOut for her is already on its way";
             }
@@ -4940,6 +5068,16 @@ namespace SBKO::Knockout
                 const std::string w = why;
                 TaskRelay::Add([id, type, src, w] { ApiRefused(id, type, src, w); });   // the event, from the main thread
                 return false;
+            }
+            if (type == kApiAwake) {   // 2.4.0: bring her round - the wake queue (tried at once and at every check until a settled moment)
+                const ApiWakeAsk ask{ .source  = src,
+                                      .brought = true,
+                                      .by      = a_aggressor ? a_aggressor->GetFormID() : 0,
+                                      .narrate = static_cast<std::int8_t>(a_nWake) };
+                const std::uint64_t seq = ApiWakeQueue(id, ask);
+                logger::info("[api] KnockOut {} (awake) from {} accepted - brought round at the first settled moment", Who(a_target, id), src);
+                TaskRelay::Add([id, seq] { ApiWakeRunOne(id, seq); });
+                return true;
             }
             const ApiKoCopy t{ .target      = id,
                                .aggressor   = a_aggressor ? a_aggressor->GetFormID() : 0,
@@ -8896,15 +9034,8 @@ namespace SBKO::Knockout
         const RE::FormID id = a_target->GetFormID();
         if (!Watched(id)) return false;
         const std::string src = a_source.empty() ? std::string("unnamed mod") : std::string(a_source);
-        {
-            std::scoped_lock lk(g_watchMtx);
-            g_apiWakeQueue[id] = src;   // kept until a settled moment (ApiWakePass at every check)
-        }
-        TaskRelay::Add([id, src] {   // tried at once too
-            if (!ApiWakeTry(id, src)) return;
-            std::scoped_lock lk(g_watchMtx);
-            g_apiWakeQueue.erase(id);
-        });
+        const std::uint64_t seq = ApiWakeQueue(id, ApiWakeAsk{ .source = src });   // gentle: the full coming-to; kept until a settled moment
+        TaskRelay::Add([id, seq] { ApiWakeRunOne(id, seq); });                      // tried at once too (ApiWakePass at every check)
         return true;
     }
 
@@ -8949,7 +9080,9 @@ namespace SBKO::Knockout
         }
         std::string why;
         const bool ok = ApiKnockOutDecide(a_actor, RE::PlayerCharacter::GetSingleton(), "console.api", type, hours, marks, nKO, nWake, &why);
-        return std::format("sbko api {}: {} -> {}", type, who, ok ? "accepted (watch for SBKO_KnockedOut in the log)" : "REFUSED: " + why);
+        return std::format("sbko api {}: {} -> {}", type, who,
+                           ok ? std::format("accepted (watch for {} in the log)", ParseApiType(type) == kApiAwake ? "SBKO_WokeUp" : "SBKO_KnockedOut")
+                              : "REFUSED: " + why);
     }
 
     void ApiChokeReleased(RE::Actor* a_victim, float a_seconds, const char* a_from)

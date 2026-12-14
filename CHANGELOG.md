@@ -1,5 +1,27 @@
 # SimpleBleedoutKO - changelog
 
+## 2.4.0
+
+**Bring a knocked-out NPC round (API)**
+- `SBKO_API.KnockOut` has a new type, `awake` (ApiVersion 3): another mod can bring round an NPC this mod holds. She wakes at once
+  with a short daze - only the coming-to's last stage, about a minute - instead of three minutes of confusion. The aggressor is who
+  brought her round: SkyrimNet's line says "X brings Y round". `SBKO_WokeUp` says `brought`; a request that cannot be done (she is not
+  knocked out by this mod, or already coming round) gets `SBKO_KnockedOut "awake|<source>|<why>"` with 0.
+- Wake narration `0` with `awake` means the calling mod tells this wake: no SkyrimNet line from this mod, and its coming-to prompt stays
+  quiet for it, so the caller's own prompt or narration is the only one the AI reads.
+- A wake another mod asked for (`WakeUp` or `awake`) names that mod as a third part of `SBKO_WokeUp`: `reason|whose knock-out|who
+  asked`. Mods that read only the first two parts keep working.
+- Every wake request is answered once and in order, also when several mods ask for the same NPC at the same moment.
+- Console test: `sbko api awake [wake0-2]`. Both API guides are updated.
+
+**SkyrimNet**
+- The coming-to prompt has a "just brought round" text: alert, a little dazed, knows someone woke her (still hoarse after a choke, still
+  heavy-headed after the Sleep spell).
+
+**Settings page**
+- A page option you never saved (one added to the page after your last save - "Choke marks" in 2.3.0) now uses the page's default, the
+  value the page shows, instead of the ini file's. A page you never saved at all still leaves the ini files in charge.
+
 ## 2.3.0
 
 **An API for other mods**

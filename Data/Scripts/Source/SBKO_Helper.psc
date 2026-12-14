@@ -1,5 +1,5 @@
 Scriptname SBKO_Helper Hidden
-{SimpleBleedoutKO 2.3.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
+{SimpleBleedoutKO 2.4.0 - the Papyrus "hands" of the SKSE plugin (SimpleBleedoutKO.dll = the brain).
  The DLL watches bleedout and hits, keeps the timers and the state, and calls these globals with an Int FormID.
  No Utility.Wait anywhere: a wait inside the knock-out would let other scripts interleave with it.
  State = the RANK of SBKO_StateFaction (0x803): 10 knocked out, then 3 -> 2 -> 1 -> 0 while she comes to. Always a rank change,
@@ -393,7 +393,9 @@ Bool Function WasChoked(Actor akNpc) Global
 	Return False
 EndFunction
 
-; SBKO_SleepFaction's rank on her (-1 = no actor / no faction / not a member)
+; SBKO_SleepFaction's rank on her (-1 = no actor / no faction / not a member). 2.4.0: a brought-round wake (SBKO_API.KnockOut
+; "awake") adds 10 (the coming-to prompt's "brought round" text) or 20 (the caller tells the wake: that text silent) to the kind -
+; the kind (0 / 1 / 2 / 3) is what this returns.
 Int Function SleepMarkOf(Actor akNpc) Global
 	If akNpc == None
 		Return -1
@@ -402,7 +404,11 @@ Int Function SleepMarkOf(Actor akNpc) Global
 	If kSleep == None
 		Return -1
 	EndIf
-	Return akNpc.GetFactionRank(kSleep)
+	Int iMark = akNpc.GetFactionRank(kSleep)
+	If iMark >= 10
+		iMark = iMark % 10
+	EndIf
+	Return iMark
 EndFunction
 
 
@@ -781,6 +787,56 @@ Function NarrateKnockOut(Int aiFormId, Int aiAggressorId, String asKind, Int aiM
 		sLine = sName + " has been choked unconscious" + sBy + " and lies limp on the ground."
 	ElseIf asKind == "sleep"
 		sLine = sName + " has been put into a deep magical sleep" + sBy + " and lies asleep on the ground."
+	EndIf
+	Actor akNobody = None
+	If aiMode == 2
+		SkyrimNetApi.RegisterPersistentEvent(sLine, akNpc, akNobody)
+	Else
+		SkyrimNetApi.DirectNarration(sLine, akNpc, akNobody)
+	EndIf
+EndFunction
+
+; 2.4.0 SBKO_API.KnockOut "awake": she was BROUGHT ROUND (her coming-to starts at its last stage). aiById = who brought her round
+; (0 = nobody named). aiNotify = the one HUD line; aiMode = the SkyrimNet line with HER as its subject: 1 out loud (DirectNarration),
+; 2 quiet (RegisterPersistentEvent), 0 none (the DLL passes 1 / 2 only when SkyrimNet is installed). Read BEFORE her marker is cleared:
+; SleepMarkOf gives the kind (sleep / choke / any other).
+Function NarrateBroughtRound(Int aiFormId, Int aiById, Int aiNotify, Int aiMode) Global
+	Actor akNpc = Game.GetFormEx(aiFormId) as Actor
+	If akNpc == None
+		Return
+	EndIf
+	String sName = akNpc.GetDisplayName()
+	If sName == ""
+		sName = akNpc.GetBaseObject().GetName()
+	EndIf
+	String sBy = ""
+	If aiById != 0
+		Actor akBy = Game.GetFormEx(aiById) as Actor
+		If akBy
+			sBy = akBy.GetDisplayName()
+			If sBy == ""
+				sBy = akBy.GetBaseObject().GetName()
+			EndIf
+		EndIf
+	EndIf
+	String sHead = sName + " is brought round"
+	If sBy != ""
+		sHead = sBy + " brings " + sName + " round"
+	EndIf
+	If aiNotify != 0
+		Debug.Notification(sHead + ".")
+	EndIf
+	If aiMode <= 0
+		Return
+	EndIf
+	Int iKind = SleepMarkOf(akNpc)
+	String sLine
+	If iKind == 1 || iKind == 2
+		sLine = sHead + " from a deep magical sleep, awake again and a little dazed."
+	ElseIf iKind == 3
+		sLine = sHead + " after being choked unconscious, coughing and a little dazed."
+	Else
+		sLine = sHead + " after being knocked out, awake again and a little dazed."
 	EndIf
 	Actor akNobody = None
 	If aiMode == 2

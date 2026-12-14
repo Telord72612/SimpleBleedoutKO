@@ -1,4 +1,4 @@
-# SimpleBleedoutKO 2.3.0
+# SimpleBleedoutKO 2.4.0
 
 **Knock-outs instead of endless bleedout.** When a follower, a quest NPC or any other protected / essential character drops, they are
 **knocked out cold** - ragdolled, unconscious, not regenerating - and they stay down until **you heal them** or a few game hours pass.
@@ -9,6 +9,8 @@ round dazed and confused.
 One SKSE plugin for **Skyrim SE, AE and VR**. **Tested in Skyrim VR 1.4.15.** On SE / AE it is checked against the game files
 (SE 1.5.97, AE 1.6.1170 and 1.7.104) but **not yet run in game** - please report how it goes and attach `SimpleBleedoutKO.log`.
 
+**New in 2.4.0:** other mods can **bring a knocked-out NPC round** (the API's new `awake` type: a short daze, who woke them, its own
+wake reason), and a settings-page option you never saved now follows the page's default.
 **New in 2.3.0:** an **API for other mods** (knock an NPC out, wake or kill them, and listen to SBKO's events - guides in `docs/`),
 a **settings page inside SkyrimNet**, and the choke's neck bruise is on by default.
 **New in 2.2.2:** a knocked-out follower waits where she fell (the game no longer drags her through doors while she is down), a
@@ -206,9 +208,9 @@ NPC's knock-out timer now), `sbko marks status`. These are debugging tools.
 care about.
 
 ## For modders
-**The knock-out API** (`SBKO_API`, ApiVersion 2): `KnockOut(target, aggressor, source, type, hours, marks, narrateKO, narrateWake)`
-(types `bleedout`, `combat`, `choke`, `sleep`, `dead`, `dead_all`), `WakeUp(target, source)`, `GetKOType(target)`, `Holds(target)`, and
-two SKSE mod events for every knock-out: `SBKO_KnockedOut` and `SBKO_WokeUp`. Step-by-step guide: `docs/SBKO_API_Guide.md` (also in
+**The knock-out API** (`SBKO_API`, ApiVersion 3): `KnockOut(target, aggressor, source, type, hours, marks, narrateKO, narrateWake)`
+(types `bleedout`, `combat`, `choke`, `sleep`, `dead`, `dead_all`, and `awake` = bring round an NPC this mod holds), `WakeUp(target,
+source)`, `GetKOType(target)`, `Holds(target)`, and two SKSE mod events for every knock-out: `SBKO_KnockedOut` and `SBKO_WokeUp`. Step-by-step guide: `docs/SBKO_API_Guide.md` (also in
 `SKSE/Plugins/SimpleBleedoutKO/`); a strict reference for AI coding agents: `docs/SBKO_API_for_AI_Agents.md`. The full declarations are
 in `Scripts/Source/SBKO_API.psc`. Call them through your own gate script so your scripts still load without this mod. ApiVersion 1's
 `TakeOver` / `ChokeReleased` still work. The knock-out state is also readable as the rank of `SBKO_StateFaction` (`SimpleBleedoutKO_001.esp` 0x803;

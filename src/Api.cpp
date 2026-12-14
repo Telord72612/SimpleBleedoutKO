@@ -61,7 +61,8 @@ namespace SBKO::Api
         a_vm->RegisterFunction("WakeUp", kScript, WakeUp);
         a_vm->RegisterFunction("GetKOType", kScript, GetKOType);
         logger::info("[KO] 2.3.0 knock-out API: KnockOut(Actor, Actor, String source, String type, Float hours, Bool marks, Int narrateKO, "
-                     "Int narrateWake) | WakeUp(Actor, String) | GetKOType(Actor); events SBKO_KnockedOut / SBKO_WokeUp for every knock-out");
+                     "Int narrateWake) | WakeUp(Actor, String) | GetKOType(Actor); types bleedout / combat / choke / sleep / dead / dead_all / awake (2.4.0: brought round); events "
+                     "SBKO_KnockedOut / SBKO_WokeUp for every knock-out");
         logger::info("[KO] U7 take-over API: SBKO_API natives registered (ApiVersion {} | TakeOver(Actor, Actor, String, Float) | Holds(Actor) | "
                      "ChokeReleased(Actor, Float)); sources: VRTouchEvents.choke (+ console.choke for 'sbko takeover'); a choke = SBKO's own "
                      "knock-out: held at her Health, no FDC roll, wakes on a real heal or SBKO's timer, SBKO_SleepFaction rank 3 (choked)",

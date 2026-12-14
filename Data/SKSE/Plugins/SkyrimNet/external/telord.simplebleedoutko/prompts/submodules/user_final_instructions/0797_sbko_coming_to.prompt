@@ -12,6 +12,9 @@
         was a dream;
     1 = the Sleep spell, not seen: she simply wakes up confused;
     0 / not a member = any other knock-out (her injuries).
+    + 10 (2.4.0) = BROUGHT ROUND by another mod (SBKO_API.KnockOut "awake"): her coming-to starts at rank 1 (one short stage),
+        and this block tells a sharp wake - someone woke her - instead of the slow one (the kind underneath still colours it);
+    + 20 (2.4.0) = the mod that brought her round tells this wake itself: this block stays silent.
   It is read only inside the rank gate below, so a left-over mark on an awake NPC does nothing.
 
   The SPEECH sentences are left out while she wears a gag (Devious Devices, ZaZ or Diary of Mine gag keywords) and in
@@ -28,7 +31,14 @@
 {% set _s = get_faction_rank(npc.UUID, "SBKO_SleepFaction") %}
 {% set _n = decnpc(npc.UUID).name %}
 {% set _pc = "a stranger" %}{% if exists("player") and existsIn(player, "UUID") %}{% set _pc = decnpc(player.UUID).name %}{% endif %}
-{% if _s == 3 %}
+{% set _b = false %}{% set _q = false %}
+{% if _s >= 20 %}{% set _q = true %}{% else if _s >= 10 %}{% set _b = true %}{% set _s = _s - 10 %}{% endif %}
+{% if _q %}
+{% else if _b %}
+**JUST BROUGHT ROUND — {{ _n }} IS AWAKE AGAIN.** Someone has just brought {{ _n }} round; {{ _p }} did not wake on {{ _pp }} own. {{ _p | capitalize }} is alert already, only a little dazed for a moment, and knows {{ _p }} was out cold and that someone woke {{ _po }}. {% if _s == 3 %}{{ _pp | capitalize }} throat is raw and sore, and the last thing {{ _p }} remembers, vaguely, is {{ _pc }}'s hand around {{ _n }}'s throat before everything went black.{% else if _s == 1 or _s == 2 %}A moment ago {{ _p }} was in a deep magical sleep, and {{ _pp }} head is still a little heavy.{% else %}{{ _pp | capitalize }} head aches and {{ _pp }} body is sore from what knocked {{ _po }} out.{% endif %}{% if _talk %} {{ _p | capitalize }} speaks clearly, perhaps a little breathless at first.{% endif %}
+
+What {{ _n }} makes of it, and of whoever brought {{ _po }} round, is {{ _n }}'s own to play.
+{% else if _s == 3 %}
 {% if _r == 3 %}
 **COMING TO — {{ _n }} WAS CHOKED UNCONSCIOUS.** {{ _n }} is only just coming round and is confused: {{ _pp }} throat is raw and sore, every breath scrapes, and {{ _pp }} head pounds. What happened is a blur — the last thing {{ _n }} remembers, vaguely, is {{ _pc }}'s hand around {{ _n }}'s throat, and then everything going black. {{ _p | capitalize }} does not know how long {{ _p }} was out, or how {{ _p }} came to be lying here.
 {% if _talk %}
